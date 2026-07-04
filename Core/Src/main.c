@@ -29,12 +29,11 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <string.h>
+
 #include "oledgfx.h"
-#include "PWM.h"
-#include "analogOutput.h"
 #include "buttonAndLED.h"
-#include "sample.h"
-#include "voloop_pll.h"
+#include "serial_stream.h"
 
 /* USER CODE END Includes */
 
@@ -46,12 +45,9 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
-#define PLL_UPDATE_FREQUENCY_HZ (10000U)
-#define PLL_HRTIM_CALLBACK_DIVIDER (5U)
-#define PLL_NOMINAL_FREQUENCY_HZ (50.0f)
-#define PLL_OUTPUT_PEAK_VOLTAGE (0.7f)
-#define PLL_OUTPUT_CENTER_VOLTAGE (AnalogOutput_VoltageReference * 0.5f)
-#define PLL_OLED_DRAW_PERIOD_MS (200U)
+#define UART_TEST_OLED_DRAW_PERIOD_MS (100U)
+#define UART_TEST_DISPLAY_TEXT_CHARS (13U)
+#define UART_TEST_IO_BUFFER_SIZE (64U)
 
 /* USER CODE END PD */
 
@@ -64,24 +60,12 @@
 
 /* USER CODE BEGIN PV */
 
-typedef struct {
-  PLL_StateTypeDef state;
-  PLL_LockStateTypeDef lockState;
-  float frequencyHz;
-  float dcOffsetVoltage;
-  float inputPeakVoltage;
-} PLL_DisplaySnapshotTypeDef;
-
 static uint8_t s_oledInitOk = 0U;
-static PLL_HandleTypeDef s_pll = {0};
-static volatile uint8_t s_pllEnabled = 0U;
-static volatile PLL_DisplaySnapshotTypeDef s_pllSnapshot = {
-  .state = PLL_RESET,
-  .lockState = PLL_UNLOCKED,
-  .frequencyHz = PLL_NOMINAL_FREQUENCY_HZ,
-  .dcOffsetVoltage = 0.0f,
-  .inputPeakVoltage = 0.0f,
-};
+static char s_uartRxText[UART_TEST_DISPLAY_TEXT_CHARS + 1U] = "";
+static char s_uartTxText[UART_TEST_DISPLAY_TEXT_CHARS + 1U] = "";
+static uint8_t s_uartRxNewLine = 1U;
+static uint8_t s_uartTxNewLine = 1U;
+static const char *s_uartStatusText = "OK";
 
 /* USER CODE END PV */
 
@@ -89,144 +73,132 @@ static volatile PLL_DisplaySnapshotTypeDef s_pllSnapshot = {
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
 
-static uint32_t App_EnterCritical(void);
-static void App_ExitCritical(uint32_t primask);
-static void PLLApp_DrawFrame(void);
-static void PLLApp_Init(void);
-static const char* PLLApp_GetStatusText(PLL_StateTypeDef state,
-                                        PLL_LockStateTypeDef lockState);
-static PLL_DisplaySnapshotTypeDef PLLApp_GetDisplaySnapshot(void);
-static void PLLApp_UpdateDisplaySnapshot(float inputVoltage);
+static void UARTTest_DrawFrame(void);
+static void UARTTest_ProcessSerial(void);
+static void UARTTest_RecordText(char *text,
+                                uint8_t *newLine,
+                                const uint8_t *data,
+                                size_t size);
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-static uint32_t App_EnterCritical(void)
+static void UARTTest_RecordText(char *text,
+                                uint8_t *newLine,
+                                const uint8_t *data,
+                                size_t size)
 {
-  uint32_t primask;
+  size_t length = strlen(text);
 
-  primask = __get_PRIMASK();
-  __disable_irq();
+  for (size_t i = 0U; i < size; i++)
+  {
+    char displayChar;
 
-  return primask;
-}
+    if ((data[i] == '\r') || (data[i] == '\n'))
+    {
+      *newLine = 1U;
+      continue;
+    }
 
-static void App_ExitCritical(uint32_t primask)
-{
-  if (primask == 0U) {
-    __enable_irq();
+    if (*newLine != 0U)
+    {
+      text[0] = '\0';
+      length = 0U;
+      *newLine = 0U;
+    }
+
+    if ((data[i] >= 32U) && (data[i] <= 126U))
+    {
+      displayChar = (char)data[i];
+    }
+    else
+    {
+      displayChar = '.';
+    }
+
+    if (length >= UART_TEST_DISPLAY_TEXT_CHARS)
+    {
+      (void)memmove(text, &text[1], UART_TEST_DISPLAY_TEXT_CHARS - 1U);
+      length = UART_TEST_DISPLAY_TEXT_CHARS - 1U;
+    }
+    text[length] = displayChar;
+    length++;
+    text[length] = '\0';
   }
 }
 
-static const char* PLLApp_GetStatusText(PLL_StateTypeDef state,
-                                        PLL_LockStateTypeDef lockState)
+static void UARTTest_DrawFrame(void)
 {
-  if (state == PLL_ERROR) {
-    return "ERR";
-  }
-  if (state != PLL_RUNNING) {
-    return "STOP";
-  }
-  if (lockState == PLL_LOCKED) {
-    return "LOCK";
-  }
-  if (lockState == PLL_NO_SIGNAL) {
-    return "NO SIG";
-  }
-
-  return "RUN";
-}
-
-static PLL_DisplaySnapshotTypeDef PLLApp_GetDisplaySnapshot(void)
-{
-  uint32_t primask;
-  PLL_DisplaySnapshotTypeDef snapshot;
-
-  primask = App_EnterCritical();
-  snapshot = s_pllSnapshot;
-  App_ExitCritical(primask);
-
-  return snapshot;
-}
-
-static void PLLApp_UpdateDisplaySnapshot(float inputVoltage)
-{
-  s_pllSnapshot.state = VOLOOP_PLL_GetState(&s_pll);
-  s_pllSnapshot.lockState = VOLOOP_PLL_IsLocked(&s_pll);
-  s_pllSnapshot.frequencyHz = VOLOOP_PLL_GetFrequency(&s_pll);
-  s_pllSnapshot.dcOffsetVoltage = s_pll.dcValue;
-  s_pllSnapshot.inputPeakVoltage = s_pll.peakValue;
-  (void)inputVoltage;
-}
-
-static void PLLApp_DrawFrame(void)
-{
-  PLL_DisplaySnapshotTypeDef snapshot = PLLApp_GetDisplaySnapshot();
-
   (void)OLEDGFX_Clear();
 
-  OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_1, "PLL", OLEDGFX_Clip);
-  OLEDGFX_ShowString(OLEDGFX_COL_5,
-                     OLEDGFX_LINE_1,
-                     PLLApp_GetStatusText(snapshot.state, snapshot.lockState),
-                     OLEDGFX_Clip);
-
-  OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_2, "F:", OLEDGFX_Clip);
-  OLEDGFX_ShowFloat(OLEDGFX_COL_4, OLEDGFX_LINE_2, snapshot.frequencyHz, 2U, 2U);
-  OLEDGFX_ShowString(OLEDGFX_COL_11, OLEDGFX_LINE_2, "Hz", OLEDGFX_Clip);
-
-  OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_3, "OUT A:", OLEDGFX_Clip);
-  OLEDGFX_ShowFloat(OLEDGFX_COL_8, OLEDGFX_LINE_3, PLL_OUTPUT_PEAK_VOLTAGE, 1U, 2U);
-  OLEDGFX_ShowString(OLEDGFX_COL_13, OLEDGFX_LINE_3, "V", OLEDGFX_Clip);
-
-  OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_4, "DC", OLEDGFX_Clip);
-  OLEDGFX_ShowFloat(OLEDGFX_COL_4, OLEDGFX_LINE_4, snapshot.dcOffsetVoltage, 1U, 2U);
-  OLEDGFX_ShowString(OLEDGFX_COL_8, OLEDGFX_LINE_4, "PK", OLEDGFX_Clip);
-  OLEDGFX_ShowFloat(OLEDGFX_COL_11, OLEDGFX_LINE_4, snapshot.inputPeakVoltage, 1U, 2U);
+  OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_1, "UART TEST", OLEDGFX_Clip);
+  OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_2, "RX:", OLEDGFX_Clip);
+  OLEDGFX_ShowString(OLEDGFX_COL_4, OLEDGFX_LINE_2, s_uartRxText, OLEDGFX_Clip);
+  OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_3, "TX:", OLEDGFX_Clip);
+  OLEDGFX_ShowString(OLEDGFX_COL_4, OLEDGFX_LINE_3, s_uartTxText, OLEDGFX_Clip);
+  OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_4, s_uartStatusText, OLEDGFX_Clip);
 
   (void)OLEDGFX_Submit();
 }
 
-static void PLLApp_Init(void)
+static void UARTTest_ProcessSerial(void)
 {
-  PID_InitTypeDef loopFilterInit = {
-    .mode = PID_Continue,
-    .init.Continue = {
-      .Kp = 8.0f,
-      .Ki = 50.0f,
-      .Kd = 0.0f,
-      .triggerFrequency = PLL_UPDATE_FREQUENCY_HZ,
-    },
-  };
-  NCO_InitTypeDef ncoInit = {
-    .triggerFrequency = PLL_UPDATE_FREQUENCY_HZ,
-    .initialFrequency = PLL_NOMINAL_FREQUENCY_HZ,
-    .initialRad = 0.0f,
-  };
-  PLL_InitTypeDef pllInit = {
-    .LoopFilterInit = &loopFilterInit,
-    .NCOInit = &ncoInit,
-    .triggerFrequency = (float)PLL_UPDATE_FREQUENCY_HZ,
-  };
+  uint8_t buffer[UART_TEST_IO_BUFFER_SIZE];
+  serial_event_mask_t events;
+  size_t readSize = 0U;
+  serial_status_t status;
 
-  AnalogOutput_SetVoltage(PLL_OUTPUT_CENTER_VOLTAGE);
+  events = serial_stream_take_events();
+  if ((events & SERIAL_EVENT_RX_OVERFLOW) != 0U)
+  {
+    s_uartStatusText = "OVF";
+    (void)serial_stream_clear_rx_overflow();
+  }
+  if ((events & SERIAL_EVENT_RX_ERROR) != 0U)
+  {
+    s_uartStatusText = "RX ERR";
+    (void)serial_stream_take_rx_errors();
+    if (serial_stream_get_rx_state() == SERIAL_RX_STATE_FAULT)
+    {
+      (void)serial_stream_recover_rx();
+    }
+  }
+  if ((events & SERIAL_EVENT_TX_ERROR) != 0U)
+  {
+    s_uartStatusText = "TX ERR";
+    (void)serial_stream_take_tx_errors();
+    if (serial_stream_get_tx_state() == SERIAL_TX_STATE_FAULT)
+    {
+      (void)serial_stream_recover_tx();
+    }
+  }
 
-  if (VOLOOP_PLL_Init(&s_pll, &pllInit) != VOLOOP_OK) {
-    s_pllEnabled = 0U;
-    s_pllSnapshot.state = PLL_ERROR;
+  if (serial_stream_rx_available() == 0U)
+  {
     return;
   }
 
-  if (VOLOOP_PLL_Start(&s_pll) != VOLOOP_OK) {
-    s_pllEnabled = 0U;
-    s_pllSnapshot.state = PLL_ERROR;
+  status = serial_stream_read(buffer, sizeof(buffer), &readSize);
+  if ((status != SERIAL_STATUS_OK) || (readSize == 0U))
+  {
+    s_uartStatusText = "RX ERR";
     return;
   }
 
-  s_pllEnabled = 1U;
-  PLLApp_UpdateDisplaySnapshot(0.0f);
+  UARTTest_RecordText(s_uartRxText, &s_uartRxNewLine, buffer, readSize);
+
+  status = serial_stream_try_write(buffer, readSize);
+  if (status == SERIAL_STATUS_OK)
+  {
+    UARTTest_RecordText(s_uartTxText, &s_uartTxNewLine, buffer, readSize);
+    s_uartStatusText = "OK";
+  }
+  else
+  {
+    s_uartStatusText = "TX ERR";
+  }
 }
 
 /* USER CODE END 0 */
@@ -272,29 +244,41 @@ int main(void)
   MX_DAC1_Init();
   /* USER CODE BEGIN 2 */
 
+  if (serial_stream_init(&huart1) != SERIAL_STATUS_OK)
+  {
+    Error_Handler();
+  }
+  if (serial_stream_start() != SERIAL_STATUS_OK)
+  {
+    Error_Handler();
+  }
+
   LED_SetLED1State(0U);
   LED_SetLED2State(0U);
   LED_SetLED3State(0U);
   LED_SetLED4State(0U);
 
-  AnalogOutput_Init();
-  if (Sample_Init() != SAMPLE_OK)
-  {
-    s_pllSnapshot.state = PLL_ERROR;
-  }
-  else
-  {
-    PLLApp_Init();
-  }
-
-  (void)PWM_MasterStart();
-
   if (OLEDGFX_Init() == OLEDGFX_OK)
   {
     s_oledInitOk = 1U;
-    PLLApp_DrawFrame();
+    UARTTest_DrawFrame();
   }
 
+  {
+    static const uint8_t startupMessage[] = "UART echo test ready\r\n";
+
+    if (serial_stream_try_write(startupMessage, sizeof(startupMessage) - 1U) == SERIAL_STATUS_OK)
+    {
+      UARTTest_RecordText(s_uartTxText,
+                          &s_uartTxNewLine,
+                          startupMessage,
+                          sizeof(startupMessage) - 1U);
+    }
+    else
+    {
+      s_uartStatusText = "TX ERR";
+    }
+  }
 
   /* USER CODE END 2 */
 
@@ -308,6 +292,8 @@ int main(void)
 
     now = HAL_GetTick();
 
+    UARTTest_ProcessSerial();
+
     if ((now - lastBlinkTick) >= 500U)
     {
       lastBlinkTick = now;
@@ -316,10 +302,10 @@ int main(void)
 
     if (s_oledInitOk != 0U)
     {
-      if ((now - lastOledDrawTick) >= PLL_OLED_DRAW_PERIOD_MS)
+      if ((now - lastOledDrawTick) >= UART_TEST_OLED_DRAW_PERIOD_MS)
       {
         lastOledDrawTick = now;
-        PLLApp_DrawFrame();
+        UARTTest_DrawFrame();
       }
 
       (void)OLEDGFX_Update();
@@ -382,41 +368,6 @@ void SystemClock_Config(void)
 
 void App_HRTIM_RepetitionEventCallback(void)
 {
-  static uint8_t hrtimCallbackDivider = 0U;
-  PLL_InputTypeDef pllInput;
-  float inputVoltage;
-  float sine;
-  float outputVoltage;
-
-  hrtimCallbackDivider++;
-  if (hrtimCallbackDivider < PLL_HRTIM_CALLBACK_DIVIDER) {
-    return;
-  }
-  hrtimCallbackDivider = 0U;
-
-  LED_SetLED1State(1U);
-
-  if (s_pllEnabled == 0U) {
-    LED_SetLED1State(0U);
-    return;
-  }
-
-  inputVoltage = Sample_GetPinVoltage(Sample_CH7);
-  pllInput.InputVoltage = inputVoltage;
-
-  if (VOLOOP_PLL_Sync(&s_pll, &pllInput) != VOLOOP_OK) {
-    s_pllEnabled = 0U;
-    s_pllSnapshot.state = PLL_ERROR;
-    AnalogOutput_SetVoltage(PLL_OUTPUT_CENTER_VOLTAGE);
-    LED_SetLED1State(0U);
-    return;
-  }
-
-  sine = VOLOOP_NCO_GetSine(&s_pll.NCO);
-  outputVoltage = PLL_OUTPUT_CENTER_VOLTAGE + (PLL_OUTPUT_PEAK_VOLTAGE * sine);
-  AnalogOutput_SetVoltage(outputVoltage);
-  PLLApp_UpdateDisplaySnapshot(inputVoltage);
-  LED_SetLED1State(0U);
 }
 
 /* USER CODE END 4 */
