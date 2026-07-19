@@ -57,6 +57,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/App/scheduler.c
     ${CMAKE_CURRENT_SOURCE_DIR}/App/irq_router.c
     ${CMAKE_CURRENT_SOURCE_DIR}/App/app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/multi_freq.c
 )
 
 # Add include paths
@@ -78,6 +79,7 @@ list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
     voloop
+    voloop::extensions
 
     # Add user defined libraries
 )
