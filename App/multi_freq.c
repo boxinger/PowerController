@@ -21,7 +21,7 @@ void Scheduler_Init(void);
 #define MULTIFREQ_SAMPLE_RATE_HZ (50000.0f)
 #define MULTIFREQ_MODULATION_BIAS (0.5f)
 #define MULTIFREQ_MODULATION_AMPLITUDE (0.1f)
-#define MULTIFREQ_MIN_SAMPLES_PER_CYCLE (32U)
+#define MULTIFREQ_MIN_SAMPLES_PER_CYCLE (10U)
 #define MULTIFREQ_MAX_SAMPLES_PER_POINT (100000U)
 #define MULTIFREQ_VOLTAGE_ABS_LIMIT (50.0f)
 #define MULTIFREQ_GAIN_FLOOR (1.0e-12f)
@@ -29,10 +29,8 @@ void Scheduler_Init(void);
 #define MULTIFREQ_DUTY_MIN (MULTIFREQ_MODULATION_BIAS - MULTIFREQ_MODULATION_AMPLITUDE)
 #define MULTIFREQ_DUTY_MAX (MULTIFREQ_MODULATION_BIAS + MULTIFREQ_MODULATION_AMPLITUDE)
 #define MULTIFREQ_DUTY_TOLERANCE (0.0001f)
-#define MULTIFREQ_FREQUENCY_COUNT (7U)
 #define MULTIFREQ_DISPLAY_PERIOD_MS (200U)
 #define MULTIFREQ_DISPLAY_BUFFER_SIZE (24U)
-#define MULTIFREQ_NOTICE_BUFFER_SIZE (192U)
 #define MULTIFREQ_REPORT_BUFFER_SIZE (320U)
 #define MULTIFREQ_RAD_TO_DEG (57.29577951308232f)
 
@@ -51,6 +49,13 @@ typedef enum {
   MULTIFREQ_OUTCOME_FAIL
 } MultiFreq_Outcome;
 
+typedef enum {
+  MULTIFREQ_CSV_IDLE = 0U,
+  MULTIFREQ_CSV_HEADER,
+  MULTIFREQ_CSV_POINTS,
+  MULTIFREQ_CSV_FINISH
+} MultiFreq_CsvState;
+
 typedef struct {
   float amplitude;
   float gain_linear;
@@ -59,14 +64,12 @@ typedef struct {
   uint8_t valid;
 } MultiFreq_DerivedResult;
 
-static const float s_frequenciesHz[MULTIFREQ_FREQUENCY_COUNT] = {
-  10.0f,
-  20.0f,
-  50.0f,
-  100.0f,
-  200.0f,
-  500.0f,
-  1000.0f,
+static const float s_frequenciesHz[] = {
+#include "frequencies.txt"
+};
+
+enum {
+  MULTIFREQ_FREQUENCY_COUNT = sizeof(s_frequenciesHz) / sizeof(s_frequenciesHz[0])
 };
 
 static VFR_MultiPointResult s_results[MULTIFREQ_FREQUENCY_COUNT];
@@ -95,6 +98,8 @@ static volatile uint32_t s_displayStageSamples = 0U;
 static volatile uint32_t s_processedCount = 0U;
 static volatile int32_t s_latestSuccessfulIndex = -1;
 static volatile uint8_t s_startRequested = 0U;
+static volatile uint8_t s_csvResendRequested = 0U;
+static volatile uint8_t s_csvAvailable = 0U;
 static volatile uint8_t s_pwmEnabled = 0U;
 static volatile uint8_t s_displayRefreshRequested = 1U;
 static volatile MultiFreq_Outcome s_displayOutcome = MULTIFREQ_OUTCOME_NONE;
@@ -103,11 +108,10 @@ static volatile float s_minSuggestedDuty = MULTIFREQ_MODULATION_BIAS;
 static volatile float s_maxSuggestedDuty = MULTIFREQ_MODULATION_BIAS;
 
 static uint8_t s_oledAvailable = 0U;
-static uint8_t s_readyNoticePending = 1U;
-static uint8_t s_startNoticePending = 0U;
-static uint32_t s_nextReportIndex = 0U;
+static MultiFreq_CsvState s_csvState = MULTIFREQ_CSV_IDLE;
+static uint32_t s_csvPointIndex = 0U;
+static uint8_t s_csvResendActive = 0U;
 static uint32_t s_lastDisplayTick = 0U;
-static char s_noticeBuffer[MULTIFREQ_NOTICE_BUFFER_SIZE];
 static char s_reportBuffer[MULTIFREQ_REPORT_BUFFER_SIZE];
 
 static uint8_t MultiFreq_ApplyOutput(VFR_MultiPointState scanState,
@@ -115,15 +119,14 @@ static uint8_t MultiFreq_ApplyOutput(VFR_MultiPointState scanState,
 static void MultiFreq_Begin(void);
 static MultiFreq_DerivedResult MultiFreq_DeriveResult(const VFR_MultiPointResult *result);
 static void MultiFreq_DrawDisplay(void);
+static void MultiFreq_FormatFloat(char *buffer, size_t bufferSize, float value);
 static uint32_t MultiFreq_GetMagnitude(int32_t value);
 static const char *MultiFreq_GetShortStatus(VFR_SinglePointStatus status);
 static uint8_t MultiFreq_IsSuccessfulPoint(const VFR_MultiPointResult *result);
 static int32_t MultiFreq_ScaleFloat(float value, float scale);
+static void MultiFreq_ServiceCsvOutput(void);
 static void MultiFreq_ServiceDisplay(void);
-static void MultiFreq_ServiceNotices(void);
-static void MultiFreq_ServicePointReports(void);
 static void MultiFreq_ServiceSerialErrors(void);
-static void MultiFreq_ServiceTerminalReport(void);
 static void MultiFreq_StopFromInterrupt(MultiFreq_AppState terminalState,
                                         VFR_MultiPointStatus status);
 static uint8_t MultiFreq_TryWrite(const char *text);
@@ -171,6 +174,31 @@ static uint32_t MultiFreq_GetMagnitude(int32_t value)
   }
 
   return (uint32_t)value;
+}
+
+static void MultiFreq_FormatFloat(char *buffer, size_t bufferSize, float value)
+{
+  int32_t scaled;
+  uint32_t magnitude;
+
+  if ((buffer == NULL) || (bufferSize == 0U))
+  {
+    return;
+  }
+  if (!isfinite(value))
+  {
+    (void)snprintf(buffer, bufferSize, "nan");
+    return;
+  }
+
+  scaled = MultiFreq_ScaleFloat(value, 1000000.0f);
+  magnitude = MultiFreq_GetMagnitude(scaled);
+  (void)snprintf(buffer,
+                 bufferSize,
+                 "%s%lu.%06lu",
+                 (scaled < 0) ? "-" : "",
+                 (unsigned long)(magnitude / 1000000U),
+                 (unsigned long)(magnitude % 1000000U));
 }
 
 static uint8_t MultiFreq_IsSuccessfulPoint(const VFR_MultiPointResult *result)
@@ -324,7 +352,11 @@ static void MultiFreq_Begin(void)
   s_latestSuccessfulIndex = -1;
   s_displayOutcome = MULTIFREQ_OUTCOME_NONE;
   s_browseIndex = 0U;
-  s_nextReportIndex = 0U;
+  s_csvState = MULTIFREQ_CSV_IDLE;
+  s_csvPointIndex = 0U;
+  s_csvResendRequested = 0U;
+  s_csvAvailable = 0U;
+  s_csvResendActive = 0U;
   s_minSuggestedDuty = MULTIFREQ_MODULATION_BIAS;
   s_maxSuggestedDuty = MULTIFREQ_MODULATION_BIAS;
 
@@ -341,7 +373,6 @@ static void MultiFreq_Begin(void)
     __enable_irq();
   }
 
-  s_startNoticePending = 1U;
   s_displayRefreshRequested = 1U;
 }
 
@@ -530,7 +561,7 @@ static void MultiFreq_DrawDisplay(void)
   else
   {
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_1, "S:READY B1 START", OLEDGFX_Clip);
-    OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_2, "F:10..1000Hz 7PT", OLEDGFX_Clip);
+    OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_2, "F:5..5000Hz 61PT", OLEDGFX_Clip);
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_3, "G:-- dB", OLEDGFX_Clip);
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_4, "P:-- deg", OLEDGFX_Clip);
   }
@@ -585,165 +616,148 @@ static void MultiFreq_ServiceSerialErrors(void)
   }
 }
 
-static void MultiFreq_ServiceNotices(void)
+static void MultiFreq_ServiceCsvOutput(void)
 {
-  int length;
-
-  if (s_readyNoticePending != 0U)
-  {
-    length = snprintf(s_noticeBuffer,
-                      sizeof(s_noticeBuffer),
-                      "VFR multi ready: Button1, PWM=A, ADC=CH1, fs=50000Hz, points=7, range=10..1000Hz\r\n");
-    if ((length > 0) && ((size_t)length < sizeof(s_noticeBuffer)) &&
-        (MultiFreq_TryWrite(s_noticeBuffer) != 0U))
-    {
-      s_readyNoticePending = 0U;
-    }
-  }
-
-  if (s_startNoticePending != 0U)
-  {
-    length = snprintf(s_noticeBuffer,
-                      sizeof(s_noticeBuffer),
-                      "VFR multi start: f=10,20,50,100,200,500,1000Hz, max_measure=100000, duty=0.4..0.6\r\n");
-    if ((length > 0) && ((size_t)length < sizeof(s_noticeBuffer)) &&
-        (MultiFreq_TryWrite(s_noticeBuffer) != 0U))
-    {
-      s_startNoticePending = 0U;
-    }
-  }
-}
-
-static void MultiFreq_ServicePointReports(void)
-{
+  MultiFreq_AppState appState = s_appState;
   uint32_t processed = s_processedCount;
-  const VFR_MultiPointResult *result;
-  MultiFreq_DerivedResult derived;
+  uint8_t terminalOutput = ((appState == MULTIFREQ_APP_COMPLETE_PENDING) ||
+                            (appState == MULTIFREQ_APP_FAULT_PENDING)) ? 1U : 0U;
   int length;
 
-  if ((s_nextReportIndex >= processed) ||
-      (s_nextReportIndex >= MULTIFREQ_FREQUENCY_COUNT))
+  if (terminalOutput == 0U)
   {
+    if (s_csvResendActive == 0U)
+    {
+      if ((s_csvResendRequested == 0U) || (s_csvAvailable == 0U))
+      {
+        return;
+      }
+
+      s_csvResendRequested = 0U;
+      s_csvPointIndex = 0U;
+      s_csvState = MULTIFREQ_CSV_HEADER;
+      s_csvResendActive = 1U;
+    }
+  }
+  else if (s_csvState == MULTIFREQ_CSV_IDLE)
+  {
+    s_csvPointIndex = 0U;
+    s_csvState = MULTIFREQ_CSV_HEADER;
+  }
+
+  if (s_csvState == MULTIFREQ_CSV_HEADER)
+  {
+    length = snprintf(s_reportBuffer,
+                      sizeof(s_reportBuffer),
+                      "frequency_hz,synchronous_component,quadrature_component,status\r\n");
+    if ((length > 0) && ((size_t)length < sizeof(s_reportBuffer)) &&
+        (MultiFreq_TryWrite(s_reportBuffer) != 0U))
+    {
+      s_csvState = MULTIFREQ_CSV_POINTS;
+    }
     return;
   }
 
-  result = &s_results[s_nextReportIndex];
-  derived = MultiFreq_DeriveResult(result);
-  length = snprintf(s_reportBuffer,
-                    sizeof(s_reportBuffer),
-                    "VFR point=%lu/%lu f_mHz=%ld status=%s valid=%u amp_mV=%ld "
-                    "gain_milli=%ld gain_db_milli=%ld phase_mdeg=%ld\r\n",
-                    (unsigned long)(s_nextReportIndex + 1U),
-                    (unsigned long)MULTIFREQ_FREQUENCY_COUNT,
-                    (long)MultiFreq_ScaleFloat(result->frequency_hz, 1000.0f),
-                    VFR_SinglePointStatusToString(result->status),
-                    (unsigned int)derived.valid,
-                    (long)MultiFreq_ScaleFloat(derived.amplitude, 1000.0f),
-                    (long)MultiFreq_ScaleFloat(derived.gain_linear, 1000.0f),
-                    (long)MultiFreq_ScaleFloat(derived.gain_db, 1000.0f),
-                    (long)MultiFreq_ScaleFloat(derived.phase_deg, 1000.0f));
-
-  if ((length > 0) && ((size_t)length < sizeof(s_reportBuffer)) &&
-      (MultiFreq_TryWrite(s_reportBuffer) != 0U))
+  if (s_csvState == MULTIFREQ_CSV_POINTS)
   {
-    ++s_nextReportIndex;
-  }
-}
+    const VFR_MultiPointResult *result;
+    char frequencyText[24];
+    char synchronousText[24];
+    char quadratureText[24];
 
-static void MultiFreq_ServiceTerminalReport(void)
-{
-  uint32_t processed = s_processedCount;
-  int length;
+    if (s_csvPointIndex >= MULTIFREQ_FREQUENCY_COUNT)
+    {
+      s_csvState = MULTIFREQ_CSV_FINISH;
+      return;
+    }
 
-  if (s_nextReportIndex < processed)
-  {
+    result = &s_results[s_csvPointIndex];
+    MultiFreq_FormatFloat(frequencyText, sizeof(frequencyText), result->frequency_hz);
+    MultiFreq_FormatFloat(synchronousText,
+                          sizeof(synchronousText),
+                          result->synchronous_component);
+    MultiFreq_FormatFloat(quadratureText,
+                          sizeof(quadratureText),
+                          result->quadrature_component);
+
+    length = snprintf(s_reportBuffer,
+                      sizeof(s_reportBuffer),
+                      "%s,%s,%s,%u\r\n",
+                      frequencyText,
+                      synchronousText,
+                      quadratureText,
+                      (unsigned int)result->status);
+    if ((length > 0) && ((size_t)length < sizeof(s_reportBuffer)) &&
+        (MultiFreq_TryWrite(s_reportBuffer) != 0U))
+    {
+      ++s_csvPointIndex;
+    }
     return;
   }
 
-  if (s_appState == MULTIFREQ_APP_COMPLETE_PENDING)
+  if (s_csvState == MULTIFREQ_CSV_FINISH)
   {
     VFR_MultiPointStatus status = s_terminalStatus;
     uint32_t successful = VFR_MultiPointGetSuccessfulCount(&s_multiHandle);
     uint32_t skipped = VFR_MultiPointGetSkippedCount(&s_multiHandle);
-    uint8_t allResultsValid = 1U;
-    uint8_t passed;
-    MultiFreq_Outcome outcome;
-    uint32_t index;
+    MultiFreq_Outcome outcome = MULTIFREQ_OUTCOME_FAIL;
 
-    for (index = 0U; index < MULTIFREQ_FREQUENCY_COUNT; ++index)
+    if (s_csvResendActive != 0U)
     {
-      if ((MultiFreq_IsSuccessfulPoint(&s_results[index]) != 0U) &&
-          (MultiFreq_DeriveResult(&s_results[index]).valid == 0U))
+      s_csvResendActive = 0U;
+      s_csvState = MULTIFREQ_CSV_IDLE;
+      return;
+    }
+
+    if (appState == MULTIFREQ_APP_COMPLETE_PENDING)
+    {
+      uint8_t allResultsValid = 1U;
+      uint8_t passed;
+      uint32_t index;
+
+      for (index = 0U; index < MULTIFREQ_FREQUENCY_COUNT; ++index)
       {
-        allResultsValid = 0U;
+        if ((MultiFreq_IsSuccessfulPoint(&s_results[index]) != 0U) &&
+            (MultiFreq_DeriveResult(&s_results[index]).valid == 0U))
+        {
+          allResultsValid = 0U;
+        }
+      }
+
+      passed = ((status == VFR_MULTI_POINT_OK) &&
+                (processed == MULTIFREQ_FREQUENCY_COUNT) &&
+                (successful == MULTIFREQ_FREQUENCY_COUNT) &&
+                (skipped == 0U) &&
+                (allResultsValid != 0U) &&
+                (s_minSuggestedDuty >= (MULTIFREQ_DUTY_MIN - MULTIFREQ_DUTY_TOLERANCE)) &&
+                (s_maxSuggestedDuty <= (MULTIFREQ_DUTY_MAX + MULTIFREQ_DUTY_TOLERANCE)) &&
+                (s_pwmEnabled == 0U)) ? 1U : 0U;
+
+      if (passed != 0U)
+      {
+        outcome = MULTIFREQ_OUTCOME_PASS;
+      }
+      else if ((status == VFR_MULTI_POINT_OK_WITH_SKIPPED_POINTS) &&
+               (processed == MULTIFREQ_FREQUENCY_COUNT) &&
+               (skipped > 0U) && (allResultsValid != 0U) &&
+               (s_pwmEnabled == 0U))
+      {
+        outcome = MULTIFREQ_OUTCOME_PARTIAL;
       }
     }
 
-    passed = ((status == VFR_MULTI_POINT_OK) &&
-              (processed == MULTIFREQ_FREQUENCY_COUNT) &&
-              (successful == MULTIFREQ_FREQUENCY_COUNT) &&
-              (skipped == 0U) &&
-              (allResultsValid != 0U) &&
-              (s_minSuggestedDuty >= (MULTIFREQ_DUTY_MIN - MULTIFREQ_DUTY_TOLERANCE)) &&
-              (s_maxSuggestedDuty <= (MULTIFREQ_DUTY_MAX + MULTIFREQ_DUTY_TOLERANCE)) &&
-              (s_pwmEnabled == 0U)) ? 1U : 0U;
-
-    if (passed != 0U)
-    {
-      outcome = MULTIFREQ_OUTCOME_PASS;
-    }
-    else if ((status == VFR_MULTI_POINT_OK_WITH_SKIPPED_POINTS) &&
-             (processed == MULTIFREQ_FREQUENCY_COUNT) &&
-             (skipped > 0U) && (allResultsValid != 0U) &&
-             (s_pwmEnabled == 0U))
-    {
-      outcome = MULTIFREQ_OUTCOME_PARTIAL;
-    }
-    else
-    {
-      outcome = MULTIFREQ_OUTCOME_FAIL;
-    }
-
-    length = snprintf(s_reportBuffer,
-                      sizeof(s_reportBuffer),
-                      "VFR scan %s status=%s processed=%lu successful=%lu skipped=%lu "
-                      "duty_min_ppm=%ld duty_max_ppm=%ld pwm=off\r\n",
-                      (outcome == MULTIFREQ_OUTCOME_PASS) ? "PASS" :
-                      ((outcome == MULTIFREQ_OUTCOME_PARTIAL) ? "PARTIAL" : "FAIL"),
-                      VFR_MultiPointStatusToString(status),
-                      (unsigned long)processed,
-                      (unsigned long)successful,
-                      (unsigned long)skipped,
-                      (long)MultiFreq_ScaleFloat(s_minSuggestedDuty, 1000000.0f),
-                      (long)MultiFreq_ScaleFloat(s_maxSuggestedDuty, 1000000.0f));
-
-    if ((length > 0) && ((size_t)length < sizeof(s_reportBuffer)) &&
-        (MultiFreq_TryWrite(s_reportBuffer) != 0U))
+    s_csvState = MULTIFREQ_CSV_IDLE;
+    s_csvAvailable = 1U;
+    s_displayRefreshRequested = 1U;
+    if (appState == MULTIFREQ_APP_COMPLETE_PENDING)
     {
       s_browseIndex = MULTIFREQ_FREQUENCY_COUNT - 1U;
       s_displayOutcome = outcome;
-      s_displayRefreshRequested = 1U;
       __DMB();
       s_appState = MULTIFREQ_APP_IDLE;
     }
-  }
-  else if (s_appState == MULTIFREQ_APP_FAULT_PENDING)
-  {
-    length = snprintf(s_reportBuffer,
-                      sizeof(s_reportBuffer),
-                      "VFR scan FAULT status=%s processed=%lu successful=%lu skipped=%lu "
-                      "duty_min_ppm=%ld duty_max_ppm=%ld pwm=off reset_required=1\r\n",
-                      VFR_MultiPointStatusToString(s_terminalStatus),
-                      (unsigned long)processed,
-                      (unsigned long)VFR_MultiPointGetSuccessfulCount(&s_multiHandle),
-                      (unsigned long)VFR_MultiPointGetSkippedCount(&s_multiHandle),
-                      (long)MultiFreq_ScaleFloat(s_minSuggestedDuty, 1000000.0f),
-                      (long)MultiFreq_ScaleFloat(s_maxSuggestedDuty, 1000000.0f));
-
-    if ((length > 0) && ((size_t)length < sizeof(s_reportBuffer)) &&
-        (MultiFreq_TryWrite(s_reportBuffer) != 0U))
+    else
     {
-      s_displayRefreshRequested = 1U;
       s_appState = MULTIFREQ_APP_FAULT_LATCHED;
     }
   }
@@ -779,6 +793,18 @@ void Scheduler_Button3Callback(void)
   }
 }
 
+void Scheduler_Button4Callback(void)
+{
+  MultiFreq_AppState state = s_appState;
+
+  if (((state == MULTIFREQ_APP_IDLE) ||
+       (state == MULTIFREQ_APP_FAULT_LATCHED)) &&
+      (s_csvAvailable != 0U))
+  {
+    s_csvResendRequested = 1U;
+  }
+}
+
 void multifreq_run(void)
 {
   if (serial_stream_init(&huart1) != SERIAL_STATUS_OK)
@@ -809,7 +835,6 @@ void multifreq_run(void)
   while (1)
   {
     MultiFreq_ServiceSerialErrors();
-    MultiFreq_ServiceNotices();
 
     if ((s_startRequested != 0U) && (s_appState == MULTIFREQ_APP_IDLE))
     {
@@ -817,8 +842,7 @@ void multifreq_run(void)
       MultiFreq_Begin();
     }
 
-    MultiFreq_ServicePointReports();
-    MultiFreq_ServiceTerminalReport();
+    MultiFreq_ServiceCsvOutput();
     MultiFreq_ServiceDisplay();
   }
 }

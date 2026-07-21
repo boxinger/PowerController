@@ -22,3 +22,4 @@ MDK-ARM/*
 __pycache__/
 
 reference/*
+cache/*
