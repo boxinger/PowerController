@@ -121,9 +121,11 @@ static MultiFreq_DerivedResult MultiFreq_DeriveResult(const VFR_MultiPointResult
 static void MultiFreq_DrawDisplay(void);
 static void MultiFreq_FormatFloat(char *buffer, size_t bufferSize, float value);
 static uint32_t MultiFreq_GetMagnitude(int32_t value);
+static uint64_t MultiFreq_GetMagnitude64(int64_t value);
 static const char *MultiFreq_GetShortStatus(VFR_SinglePointStatus status);
 static uint8_t MultiFreq_IsSuccessfulPoint(const VFR_MultiPointResult *result);
 static int32_t MultiFreq_ScaleFloat(float value, float scale);
+static int64_t MultiFreq_ScaleFloat64(float value, double scale);
 static void MultiFreq_ServiceCsvOutput(void);
 static void MultiFreq_ServiceDisplay(void);
 static void MultiFreq_ServiceSerialErrors(void);
@@ -166,6 +168,28 @@ static int32_t MultiFreq_ScaleFloat(float value, float scale)
   return (int32_t)scaled;
 }
 
+static int64_t MultiFreq_ScaleFloat64(float value, double scale)
+{
+  double scaled;
+
+  if (!isfinite(value) || !isfinite(scale))
+  {
+    return 0;
+  }
+
+  scaled = round((double)value * scale);
+  if (scaled >= (double)INT64_MAX)
+  {
+    return INT64_MAX;
+  }
+  if (scaled <= (double)INT64_MIN)
+  {
+    return INT64_MIN;
+  }
+
+  return (int64_t)scaled;
+}
+
 static uint32_t MultiFreq_GetMagnitude(int32_t value)
 {
   if (value < 0)
@@ -176,10 +200,20 @@ static uint32_t MultiFreq_GetMagnitude(int32_t value)
   return (uint32_t)value;
 }
 
+static uint64_t MultiFreq_GetMagnitude64(int64_t value)
+{
+  if (value < 0)
+  {
+    return (uint64_t)(-(value + 1)) + 1ULL;
+  }
+
+  return (uint64_t)value;
+}
+
 static void MultiFreq_FormatFloat(char *buffer, size_t bufferSize, float value)
 {
-  int32_t scaled;
-  uint32_t magnitude;
+  int64_t scaled;
+  uint64_t magnitude;
 
   if ((buffer == NULL) || (bufferSize == 0U))
   {
@@ -191,14 +225,14 @@ static void MultiFreq_FormatFloat(char *buffer, size_t bufferSize, float value)
     return;
   }
 
-  scaled = MultiFreq_ScaleFloat(value, 1000000.0f);
-  magnitude = MultiFreq_GetMagnitude(scaled);
+  scaled = MultiFreq_ScaleFloat64(value, 1000000.0);
+  magnitude = MultiFreq_GetMagnitude64(scaled);
   (void)snprintf(buffer,
                  bufferSize,
                  "%s%lu.%06lu",
                  (scaled < 0) ? "-" : "",
-                 (unsigned long)(magnitude / 1000000U),
-                 (unsigned long)(magnitude % 1000000U));
+                 (unsigned long)(magnitude / 1000000ULL),
+                 (unsigned long)(magnitude % 1000000ULL));
 }
 
 static uint8_t MultiFreq_IsSuccessfulPoint(const VFR_MultiPointResult *result)
