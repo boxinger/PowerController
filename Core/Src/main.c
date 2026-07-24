@@ -107,8 +107,8 @@ int main(void)
   MX_DAC1_Init();
   /* USER CODE BEGIN 2 */
 
-  // App_Run();
-  multifreq_run();
+  App_Run();
+  // multifreq_run();
 
   /* USER CODE END 2 */
 
