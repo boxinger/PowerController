@@ -18,7 +18,7 @@
 void Scheduler_Init(void);
 
 /* PFC power-stage and controller configuration. Tune on a current-limited bench. */
-#define APP_PFC_HRTIM_FREQUENCY_U32        (50000U)
+#define APP_PFC_HRTIM_FREQUENCY_U32        (10000U)
 #define APP_PFC_CONTROL_FREQUENCY_HZ       (10000.0f)
 #define APP_PFC_CONTROL_FREQUENCY_U32      (10000U)
 #define APP_PFC_CONTROL_DIVIDER             \
@@ -40,7 +40,7 @@ void Scheduler_Init(void);
 #define APP_PFC_PLL_ZERO_HZ                (2.12f)
 #define APP_PFC_BUS_VOLTAGE_GAIN           (0.00118f)
 #define APP_PFC_BUS_VOLTAGE_ZERO_HZ        (35.31f)
-#define APP_PFC_GRID_CURRENT_GAIN          (0.513f)
+#define APP_PFC_GRID_CURRENT_GAIN          (0.0513f)
 #define APP_PFC_GRID_CURRENT_ZERO_HZ       (400.21f)
 
 #define APP_DISPLAY_PERIOD_MS              (200U)
