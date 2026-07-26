@@ -29,7 +29,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "app.h"
+#include "temp.h"
 #include "multi_freq.h"
 
 /* USER CODE END Includes */
@@ -107,7 +107,7 @@ int main(void)
   MX_DAC1_Init();
   /* USER CODE BEGIN 2 */
 
-  App_Run();
+  temp_Run();
   // multifreq_run();
 
   /* USER CODE END 2 */

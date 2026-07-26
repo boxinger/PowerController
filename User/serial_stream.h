@@ -71,6 +71,33 @@
 #ifndef SERIAL_STREAM_H
 #define SERIAL_STREAM_H
 
+/**
+ * @par 快速使用
+ * 使用前需将 UART TX DMA 配置为 Normal 模式、RX DMA 配置为 Circular 模式，
+ * 并开启 DMA 与 UART 中断。完成 CubeMX 的 UART/DMA 初始化后：
+ * @code
+ * if (serial_stream_init(&huart1) == SERIAL_STATUS_OK) {
+ *     serial_stream_start();
+ * }
+ *
+ * static const char message[] = "Hello\r\n";
+ * serial_stream_try_write(message, sizeof(message) - 1U);
+ *
+ * uint8_t received[32];
+ * size_t received_size;
+ * serial_stream_read(received, sizeof(received), &received_size);
+ * @endcode
+ *
+ * @par 中断回调
+ * 需要在对应 HAL 回调中转发 TX 完成、RX 事件、UART 错误及 DMA 错误：
+ * `serial_stream_irq_tx_complete()`、`serial_stream_irq_rx_event()`、
+ * `serial_stream_irq_uart_error()`、`serial_stream_irq_tx_dma_error()` 和
+ * `serial_stream_irq_rx_dma_error()`。可参考工程中的 `App/irq_router.c`。
+ *
+ * @note 所有接口都应检查 `serial_status_t` 返回值；写入成功表示数据已进入
+ *       软件发送队列，不代表数据已经从 UART 引脚发送完成。
+ */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
