@@ -29,7 +29,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "temp.h"
+#include "threePhaseInv.h"
 #include "multi_freq.h"
 
 /* USER CODE END Includes */
