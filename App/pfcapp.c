@@ -1,4 +1,4 @@
-#include "app.h"
+#include "pfcapp.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -960,7 +960,7 @@ void Scheduler_EncoderButtonCallback(void)
   s_displayRefreshRequested = 1U;
 }
 
-void App_Run(void)
+void pfcApp_Run(void)
 {
   PID_InitTypeDef pllPid = {
     .mode = PID_OneZero,
