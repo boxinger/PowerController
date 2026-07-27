@@ -107,7 +107,7 @@ int main(void)
   MX_DAC1_Init();
   /* USER CODE BEGIN 2 */
 
-  temp_Run();
+  threePhaseInv_Run();
   // multifreq_run();
 
   /* USER CODE END 2 */
