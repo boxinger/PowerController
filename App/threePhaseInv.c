@@ -25,7 +25,7 @@
 #define THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V     (10.0f)
 
 #define THREEPHINV_BUS_UNDERVOLTAGE_V              (5.0f)
-#define THREEPHINV_BUS_OVERVOLTAGE_V               (30.0f)
+#define THREEPHINV_BUS_OVERVOLTAGE_V               (60.0f)
 #define THREEPHINV_LINE_OVERVOLTAGE_V              (15.0f)
 #define THREEPHINV_PHASE_OVERCURRENT_A              (1.0f)
 
