@@ -22,8 +22,9 @@
 #define THREEPHINV_CONTROL_FREQUENCY_HZ_U32       (10000U)
 #define THREEPHINV_OUTPUT_FREQUENCY_HZ            (50.0f)
 #define THREEPHINV_INITIAL_PHASE_RAD              (0.0f)
+#define THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V     (10.0f)
 
-#define THREEPHINV_BUS_UNDERVOLTAGE_V              (12.0f)
+#define THREEPHINV_BUS_UNDERVOLTAGE_V              (5.0f)
 #define THREEPHINV_BUS_OVERVOLTAGE_V               (30.0f)
 #define THREEPHINV_LINE_OVERVOLTAGE_V              (15.0f)
 #define THREEPHINV_PHASE_OVERCURRENT_A              (1.0f)
@@ -59,7 +60,8 @@ typedef enum
   THREEPHINV_APP_FAULT_CLEAR,
   THREEPHINV_APP_FAULT_SYNC,
   THREEPHINV_APP_FAULT_INVERTER_STATE,
-  THREEPHINV_APP_FAULT_INVALID_OUTPUT
+  THREEPHINV_APP_FAULT_INVALID_OUTPUT,
+  THREEPHINV_APP_FAULT_SET_VALUE
 } ThreePhInv_AppFaultCode;
 
 typedef enum
@@ -71,7 +73,8 @@ typedef enum
   THREEPHINV_EVENT_CLEAR,
   THREEPHINV_EVENT_SYNC,
   THREEPHINV_EVENT_STATE,
-  THREEPHINV_EVENT_OUTPUT
+  THREEPHINV_EVENT_OUTPUT,
+  THREEPHINV_EVENT_SET_VALUE
 } ThreePhInv_FaultEvent;
 
 typedef struct
@@ -208,6 +211,7 @@ static void ThreePhInv_UpdateSnapshot(
 static uint8_t ThreePhInv_IsRuntimeFault(ThreePhInv_AppFaultCode fault)
 {
   return ((fault == THREEPHINV_APP_FAULT_START) ||
+          (fault == THREEPHINV_APP_FAULT_SET_VALUE) ||
           (fault == THREEPHINV_APP_FAULT_STOP) ||
           (fault == THREEPHINV_APP_FAULT_CLEAR) ||
           (fault == THREEPHINV_APP_FAULT_SYNC) ||
@@ -382,6 +386,16 @@ static void ThreePhInv_HandleControlRequests(void)
     state = VOLOOP_3phOffInv_GetState(&s_inverter);
     if (state != THREEPHOFFINV_DISABLED)
     {
+      return;
+    }
+
+    ThreePhInv_DisableAllPwm();
+    status = VOLOOP_3phOffInv_SetLineVoltagePeak(
+      &s_inverter, THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V);
+    if (status != VOLOOP_OK)
+    {
+      ThreePhInv_LatchFault(THREEPHINV_APP_FAULT_SET_VALUE,
+                            THREEPHINV_EVENT_SET_VALUE, status);
       return;
     }
 
