@@ -22,12 +22,12 @@
 #define THREEPHINV_CONTROL_FREQUENCY_HZ_U32       (10000U)
 #define THREEPHINV_OUTPUT_FREQUENCY_HZ            (50.0f)
 #define THREEPHINV_INITIAL_PHASE_RAD              (0.0f)
-#define THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V     (10.0f)
+#define THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V     (20.0f)
 
 #define THREEPHINV_BUS_UNDERVOLTAGE_V              (5.0f)
 #define THREEPHINV_BUS_OVERVOLTAGE_V               (60.0f)
-#define THREEPHINV_LINE_OVERVOLTAGE_V              (15.0f)
-#define THREEPHINV_PHASE_OVERCURRENT_A              (1.0f)
+#define THREEPHINV_LINE_OVERVOLTAGE_V              (60.0f)
+#define THREEPHINV_PHASE_OVERCURRENT_A              (3.0f)
 
 #define THREEPHINV_VOLTAGE_PI_GAIN                  (0.001f)
 #define THREEPHINV_VOLTAGE_PI_ZERO_HZ              (20.0f)
