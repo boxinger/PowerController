@@ -24,9 +24,9 @@ void Scheduler_Init(void);
 #define APP_PFC_CONTROL_DIVIDER             \
   (APP_PFC_HRTIM_FREQUENCY_U32 / APP_PFC_CONTROL_FREQUENCY_U32)
 #define APP_PFC_LINE_FREQUENCY_HZ          (50.0f)
-#define APP_PFC_TARGET_BUS_VOLTAGE_V       (24.0f)
+#define APP_PFC_TARGET_BUS_VOLTAGE_V       (65.0f)
 #define APP_PFC_MAX_GRID_CURRENT_A         (10.0f)
-#define APP_PFC_BUS_OVERVOLTAGE_V          (60.0f)
+#define APP_PFC_BUS_OVERVOLTAGE_V          (100.0f)
 #define APP_PFC_GRID_OVERCURRENT_A         (10.2f)
 #define APP_PFC_GRID_CURRENT_POLARITY       (-1.0f)
 #define APP_PFC_MIN_HIGH_FREQUENCY_DUTY    (0.05f)

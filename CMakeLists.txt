@@ -56,7 +56,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/User/serial_stream.c
     ${CMAKE_CURRENT_SOURCE_DIR}/App/scheduler.c
     ${CMAKE_CURRENT_SOURCE_DIR}/App/irq_router.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/App/threePhaseInv.c
+    # ${CMAKE_CURRENT_SOURCE_DIR}/App/threePhaseInv.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/pfcApp.c
 )
 
 # Add include paths
