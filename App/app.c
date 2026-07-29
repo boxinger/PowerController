@@ -83,6 +83,14 @@
 #define APP_INV_TARGET_LINE_VOLTAGE_MIN_V         (5.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_MAX_V         (50.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_STEP_V        (0.5f)
+#define APP_INV_SOFT_START_UPDATE_FREQUENCY_U32   (1000U)
+#define APP_INV_SOFT_START_UPDATE_DIVIDER          \
+  (APP_CONTROL_FREQUENCY_HZ_U32 /                  \
+   APP_INV_SOFT_START_UPDATE_FREQUENCY_U32)
+#define APP_INV_SOFT_START_SLEW_RATE_V_PER_S      (10.0f)
+#define APP_INV_SOFT_START_STEP_V                  \
+  (APP_INV_SOFT_START_SLEW_RATE_V_PER_S /          \
+   (float)APP_INV_SOFT_START_UPDATE_FREQUENCY_U32)
 #define APP_INV_BUS_UNDERVOLTAGE_V                (5.0f)
 #define APP_INV_BUS_OVERVOLTAGE_V                 (80.0f)
 #define APP_INV_LINE_OVERVOLTAGE_V                (60.0f)
@@ -110,6 +118,13 @@ typedef enum
   APP_PFC_SOFT_START_RAMPING,
   APP_PFC_SOFT_START_COMPLETE
 } App_PfcSoftStartState;
+
+typedef enum
+{
+  APP_INV_SOFT_START_IDLE = 0U,
+  APP_INV_SOFT_START_RAMPING,
+  APP_INV_SOFT_START_COMPLETE
+} App_InvSoftStartState;
 
 typedef enum
 {
@@ -202,6 +217,9 @@ typedef struct
   VOLOOP_StatusTypeDef status;
   App_EventCode event;
   App_InvFaultCode appFault;
+  App_InvSoftStartState softStartState;
+  float softStartReference;
+  float targetLineVoltagePeak;
   float frequency;
   int32_t phaseQ31;
   uint16_t rawBusVoltage;
@@ -258,6 +276,10 @@ static float s_pfcSoftStartReference =
   APP_PFC_TARGET_BUS_VOLTAGE_V;
 static uint32_t s_pfcSoftStartStep = 0U;
 static uint32_t s_pfcSoftStartUpdateDivider = 0U;
+static App_InvSoftStartState s_invSoftStartState =
+  APP_INV_SOFT_START_IDLE;
+static float s_invSoftStartReference = 0.0f;
+static uint32_t s_invSoftStartUpdateDivider = 0U;
 static volatile float s_targetLineVoltagePeak =
   APP_INV_TARGET_LINE_VOLTAGE_PEAK_V;
 static volatile float s_targetOutputFrequency =
@@ -268,6 +290,7 @@ static void App_DisablePfcPwm(void);
 static void App_DisableInverterPwm(void);
 static void App_DisableAllPwm(void);
 static void App_ResetPfcSoftStart(void);
+static void App_ResetInvSoftStart(void);
 static void App_UpdatePfcSnapshot(const PFC_InputTypeDef *input,
                                   const PFC_OutputTypeDef *output,
                                   VOLOOP_StatusTypeDef status,
@@ -468,6 +491,7 @@ static void App_LatchInvFault(App_InvFaultCode fault, App_EventCode event,
                               VOLOOP_StatusTypeDef status)
 {
   App_DisableInverterPwm();
+  App_ResetInvSoftStart();
   if (s_invAppFault == APP_INV_FAULT_NONE)
   {
     s_invAppFault = fault;
@@ -727,6 +751,9 @@ static void App_UpdateInvSnapshot(const ThreePhOffInv_InputTypeDef *input,
   s_invSnapshot.status = status;
   s_invSnapshot.event = event;
   s_invSnapshot.appFault = s_invAppFault;
+  s_invSnapshot.softStartState = s_invSoftStartState;
+  s_invSnapshot.softStartReference = s_invSoftStartReference;
+  s_invSnapshot.targetLineVoltagePeak = s_targetLineVoltagePeak;
   s_invSnapshot.frequency =
     VOLOOP_3phOffInv_GetFrequency(&s_inverter);
   s_invSnapshot.phaseQ31 =
@@ -747,6 +774,13 @@ static void App_ResetPfcSoftStart(void)
   s_pfcSoftStartReference = APP_PFC_TARGET_BUS_VOLTAGE_V;
   s_pfcSoftStartStep = 0U;
   s_pfcSoftStartUpdateDivider = 0U;
+}
+
+static void App_ResetInvSoftStart(void)
+{
+  s_invSoftStartState = APP_INV_SOFT_START_IDLE;
+  s_invSoftStartReference = 0.0f;
+  s_invSoftStartUpdateDivider = 0U;
 }
 
 static void App_StopPfcSoftStart(const PFC_InputTypeDef *input,
@@ -820,6 +854,7 @@ static void App_ClearInvRuntimeFault(void)
   VOLOOP_StatusTypeDef status = VOLOOP_OK;
 
   App_DisableInverterPwm();
+  App_ResetInvSoftStart();
   state = VOLOOP_3phOffInv_GetState(&s_inverter);
   if (state == THREEPHOFFINV_RUNNING)
   {
@@ -865,6 +900,7 @@ static void App_HandleStopClearRequest(void)
   s_encoderDelta = 0;
   App_DisableAllPwm();
   App_ResetPfcSoftStart();
+  App_ResetInvSoftStart();
 
   if (s_pfcControlReady != 0U)
   {
@@ -1034,8 +1070,13 @@ static void App_HandleInvRequests(void)
 
         if (requestedVoltage != s_targetLineVoltagePeak)
         {
-          status = VOLOOP_3phOffInv_SetLineVoltagePeak(
-            &s_inverter, requestedVoltage);
+          status = VOLOOP_OK;
+          if ((state != THREEPHOFFINV_RUNNING) ||
+              (s_invSoftStartState != APP_INV_SOFT_START_RAMPING))
+          {
+            status = VOLOOP_3phOffInv_SetLineVoltagePeak(
+              &s_inverter, requestedVoltage);
+          }
           if (status != VOLOOP_OK)
           {
             App_LatchInvFault(APP_INV_FAULT_SET_VALUE,
@@ -1106,8 +1147,9 @@ static void App_HandleInvRequests(void)
   state = VOLOOP_3phOffInv_GetState(&s_inverter);
   if (state == THREEPHOFFINV_DISABLED)
   {
+    App_ResetInvSoftStart();
     status = VOLOOP_3phOffInv_SetLineVoltagePeak(
-      &s_inverter, s_targetLineVoltagePeak);
+      &s_inverter, 0.0f);
     if (status != VOLOOP_OK)
     {
       App_LatchInvFault(APP_INV_FAULT_SET_VALUE,
@@ -1121,9 +1163,71 @@ static void App_HandleInvRequests(void)
       App_LatchInvFault(APP_INV_FAULT_START, APP_EVENT_START, status);
       return;
     }
+    s_invSoftStartState =
+      (s_targetLineVoltagePeak <= 0.0f)
+        ? APP_INV_SOFT_START_COMPLETE
+        : APP_INV_SOFT_START_RAMPING;
     App_UpdateInvSnapshot(NULL, NULL, status, APP_EVENT_START);
   }
   s_displayRefreshRequested = 1U;
+}
+
+static void App_UpdateInvSoftStart(void)
+{
+  float nextReference;
+  VOLOOP_StatusTypeDef status;
+
+  if (s_invSoftStartState != APP_INV_SOFT_START_RAMPING)
+  {
+    return;
+  }
+  if (VOLOOP_3phOffInv_GetState(&s_inverter) !=
+      THREEPHOFFINV_RUNNING)
+  {
+    App_ResetInvSoftStart();
+    return;
+  }
+
+  s_invSoftStartUpdateDivider++;
+  if (s_invSoftStartUpdateDivider < APP_INV_SOFT_START_UPDATE_DIVIDER)
+  {
+    return;
+  }
+  s_invSoftStartUpdateDivider = 0U;
+
+  nextReference = s_invSoftStartReference;
+  if (nextReference < s_targetLineVoltagePeak)
+  {
+    nextReference += APP_INV_SOFT_START_STEP_V;
+    if (nextReference >= s_targetLineVoltagePeak)
+    {
+      nextReference = s_targetLineVoltagePeak;
+    }
+  }
+  else if (nextReference > s_targetLineVoltagePeak)
+  {
+    nextReference -= APP_INV_SOFT_START_STEP_V;
+    if (nextReference <= s_targetLineVoltagePeak)
+    {
+      nextReference = s_targetLineVoltagePeak;
+    }
+  }
+
+  status = VOLOOP_3phOffInv_SetLineVoltagePeak(
+    &s_inverter, nextReference);
+  if (status != VOLOOP_OK)
+  {
+    App_LatchInvFault(APP_INV_FAULT_SET_VALUE,
+                      APP_EVENT_SOFT_START, status);
+    return;
+  }
+  s_invSoftStartReference = nextReference;
+
+  if (s_invSoftStartReference == s_targetLineVoltagePeak)
+  {
+    s_invSoftStartState = APP_INV_SOFT_START_COMPLETE;
+    s_displayRefreshRequested = 1U;
+  }
 }
 
 static void App_RunPfcControl(const PFC_InputTypeDef *input)
@@ -1230,6 +1334,19 @@ static void App_RunInvControl(const ThreePhOffInv_InputTypeDef *input)
     return;
   }
 
+  if ((state == THREEPHOFFINV_RUNNING) &&
+      (s_pfcSoftStartState != APP_PFC_SOFT_START_COMPLETE))
+  {
+    status = VOLOOP_3phOffInv_Stop(&s_inverter);
+    if (status != VOLOOP_OK)
+    {
+      App_LatchInvFault(APP_INV_FAULT_STOP, APP_EVENT_STOP, status);
+      return;
+    }
+    App_ResetInvSoftStart();
+    state = VOLOOP_3phOffInv_GetState(&s_inverter);
+  }
+
   if (state != THREEPHOFFINV_RUNNING)
   {
     App_DisableInverterPwm();
@@ -1289,8 +1406,14 @@ static const char *App_PfcStateText(PFC_StateTypeDef state,
   }
 }
 
-static const char *App_InvStateText(ThreePhOffInv_StateTypeDef state)
+static const char *App_InvStateText(ThreePhOffInv_StateTypeDef state,
+                                    App_InvSoftStartState softStartState)
 {
+  if (softStartState == APP_INV_SOFT_START_RAMPING)
+  {
+    return "SOFT";
+  }
+
   switch (state)
   {
     case THREEPHOFFINV_DISABLED:
@@ -1336,6 +1459,7 @@ static void App_DrawDisplay(void)
   App_SystemFaultCode systemFault;
   char line[APP_DISPLAY_LINE_SIZE];
   char busVoltage[16];
+  char outputVoltage[16];
   uint32_t primask = __get_PRIMASK();
 
   __disable_irq();
@@ -1357,14 +1481,16 @@ static void App_DrawDisplay(void)
                        line, OLEDGFX_Clip);
 
     (void)snprintf(line, sizeof(line), "INV:%s F:%uHz",
-                   App_InvStateText(inverter.state),
+                   App_InvStateText(inverter.state,
+                                    inverter.softStartState),
                    (unsigned int)(inverter.frequency + 0.5f));
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_2,
                        line, OLEDGFX_Clip);
 
-    (void)snprintf(line, sizeof(line), "PWM P:%s I:%s",
-                   (pfc.pwmEnabled != 0U) ? "ON" : "OFF",
-                   (inverter.pwmEnabled != 0U) ? "ON" : "OFF");
+    App_FormatTenths(outputVoltage, sizeof(outputVoltage),
+                     inverter.targetLineVoltagePeak);
+    (void)snprintf(line, sizeof(line), "SET:%sVpk",
+                   outputVoltage);
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_3,
                        line, OLEDGFX_Clip);
 
@@ -1391,7 +1517,8 @@ static void App_DrawDisplay(void)
                        line, OLEDGFX_Clip);
 
     (void)snprintf(line, sizeof(line), "I:%s A:%02u/%u",
-                   App_InvStateText(inverter.state),
+                   App_InvStateText(inverter.state,
+                                    inverter.softStartState),
                    (unsigned int)inverter.appFault,
                    (unsigned int)inverter.libraryFault);
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_3,
@@ -1509,7 +1636,8 @@ static void App_ServiceSerialReport(void)
       "pll_nco=%u pll_mHz=%ld raw_vin=%u raw_iin=%u raw_bus=%u "
       "vin_dV=%ld iin_dA=%ld bus_dV=%ld iref_mA=%ld "
       "iref_peak_mA=%ld p_pwm=%u p_left_ppm=%ld p_right_ppm=%ld "
-      "i_app=%u i_state=%u i_fault=%u i_nco=%u freq_mHz=%ld "
+      "i_app=%u i_state=%u i_fault=%u i_ss=%u i_ssref_dV=%ld "
+      "i_nco=%u freq_mHz=%ld "
       "phase_q31=%ld raw_vab=%u raw_vbc=%u vab_dV=%ld vbc_dV=%ld "
       "i_pwm=%u duty_a_ppm=%ld duty_b_ppm=%ld duty_c_ppm=%ld\r\n",
       (unsigned int)report.code,
@@ -1548,6 +1676,9 @@ static void App_ServiceSerialReport(void)
       (unsigned int)report.inverter.appFault,
       (unsigned int)report.inverter.state,
       (unsigned int)report.inverter.libraryFault,
+      (unsigned int)report.inverter.softStartState,
+      (long)App_ScaleFloat(
+        report.inverter.softStartReference, APP_VALUE_TENTHS_SCALE),
       (unsigned int)report.inverter.ncoState,
       (long)App_ScaleFloat(
         report.inverter.frequency, APP_FREQUENCY_MILLIHZ_SCALE),
@@ -1659,6 +1790,7 @@ void App_HRTIM_RepetitionEventCallback(void)
   App_HandlePfcStartRequest(&pfcInput);
   App_UpdatePfcSoftStart(&pfcInput);
   App_HandleInvRequests();
+  App_UpdateInvSoftStart();
 
   App_RunPfcControl(&pfcInput);
   App_RunInvControl(&invInput);
