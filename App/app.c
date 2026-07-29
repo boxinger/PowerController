@@ -59,7 +59,7 @@
 
 /* Three-phase inverter sampling and PWM routing. */
 #define APP_INV_BUS_VOLTAGE_CHANNEL               (Sample_CH12)
-#define APP_INV_LINE_VOLTAGE_AC_CHANNEL           (Sample_CH2)
+#define APP_INV_LINE_VOLTAGE_AB_CHANNEL           (Sample_CH2)
 #define APP_INV_LINE_VOLTAGE_BC_CHANNEL           (Sample_CH8)
 #define APP_INV_PHASE_A_PWM_TIMER                 (PWM_TIMERA)
 #define APP_INV_PHASE_B_PWM_TIMER                 (PWM_TIMERB)
@@ -185,7 +185,7 @@ typedef struct
   float frequency;
   int32_t phaseQ31;
   uint16_t rawBusVoltage;
-  uint16_t rawLineVoltageAC;
+  uint16_t rawLineVoltageAB;
   uint16_t rawLineVoltageBC;
   uint8_t pwmEnabled;
 } App_InvSnapshot;
@@ -618,15 +618,15 @@ static void App_ReadPfcInput(PFC_InputTypeDef *input)
 
 static void App_ReadInvInput(ThreePhOffInv_InputTypeDef *input)
 {
-  float lineVoltageAC =
-    Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_AC_CHANNEL);
+  float lineVoltageAB =
+    Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_AB_CHANNEL);
   float lineVoltageBC =
     Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_BC_CHANNEL);
 
   input->BusVoltage =
     Sample_GetTheoreticalVoltage(APP_INV_BUS_VOLTAGE_CHANNEL);
-  input->LineVoltageAB = lineVoltageAC - lineVoltageBC;
-  input->LineVoltageAC = lineVoltageAC;
+  input->LineVoltageAB = lineVoltageAB;
+  input->LineVoltageAC = lineVoltageAB + lineVoltageBC;
   input->PhaseCurrentA = 0.0f;
   input->PhaseCurrentB = 0.0f;
 }
@@ -701,8 +701,8 @@ static void App_UpdateInvSnapshot(const ThreePhOffInv_InputTypeDef *input,
     VOLOOP_3phOffInv_GetPhaseQ31(&s_inverter);
   s_invSnapshot.rawBusVoltage =
     Sample_GetRaw(APP_INV_BUS_VOLTAGE_CHANNEL);
-  s_invSnapshot.rawLineVoltageAC =
-    Sample_GetRaw(APP_INV_LINE_VOLTAGE_AC_CHANNEL);
+  s_invSnapshot.rawLineVoltageAB =
+    Sample_GetRaw(APP_INV_LINE_VOLTAGE_AB_CHANNEL);
   s_invSnapshot.rawLineVoltageBC =
     Sample_GetRaw(APP_INV_LINE_VOLTAGE_BC_CHANNEL);
   s_invSnapshot.pwmEnabled = s_invPwmEnabled;
@@ -1339,7 +1339,7 @@ static void App_ServiceSerialReport(void)
       "vin_dV=%ld iin_dA=%ld bus_dV=%ld iref_mA=%ld "
       "iref_peak_mA=%ld p_pwm=%u p_left_ppm=%ld p_right_ppm=%ld "
       "i_app=%u i_state=%u i_fault=%u i_nco=%u freq_mHz=%ld "
-      "phase_q31=%ld raw_vac=%u raw_vbc=%u vac_dV=%ld vbc_dV=%ld "
+      "phase_q31=%ld raw_vab=%u raw_vbc=%u vab_dV=%ld vbc_dV=%ld "
       "i_pwm=%u duty_a_ppm=%ld duty_b_ppm=%ld duty_c_ppm=%ld\r\n",
       (unsigned int)report.code,
       (unsigned int)report.event,
@@ -1378,10 +1378,10 @@ static void App_ServiceSerialReport(void)
       (long)App_ScaleFloat(
         report.inverter.frequency, APP_FREQUENCY_MILLIHZ_SCALE),
       (long)report.inverter.phaseQ31,
-      (unsigned int)report.inverter.rawLineVoltageAC,
+      (unsigned int)report.inverter.rawLineVoltageAB,
       (unsigned int)report.inverter.rawLineVoltageBC,
       (long)App_ScaleFloat(
-        report.inverter.input.LineVoltageAC,
+        report.inverter.input.LineVoltageAB,
         APP_VALUE_TENTHS_SCALE),
       (long)App_ScaleFloat(
         report.inverter.input.LineVoltageAC -
