@@ -41,9 +41,9 @@
 /* PFC power-stage and controller parameters migrated from pfcapp.c. */
 #define APP_PFC_LINE_FREQUENCY_HZ                 (50.0f)
 #define APP_PFC_TARGET_BUS_VOLTAGE_V              (65.0f)
-#define APP_PFC_MAX_GRID_CURRENT_A                (10.0f)
+#define APP_PFC_MAX_GRID_CURRENT_A                (4.0f)
 #define APP_PFC_BUS_OVERVOLTAGE_V                 (80.0f)
-#define APP_PFC_GRID_OVERCURRENT_A                (10.2f)
+#define APP_PFC_GRID_OVERCURRENT_A                (4.1f)
 #define APP_PFC_GRID_CURRENT_POLARITY             (-1.0f)
 #define APP_PFC_MIN_HIGH_FREQUENCY_DUTY           (0.05f)
 #define APP_PFC_MAX_HIGH_FREQUENCY_DUTY           (0.95f)
@@ -125,6 +125,12 @@ typedef enum
   APP_INV_SOFT_START_RAMPING,
   APP_INV_SOFT_START_COMPLETE
 } App_InvSoftStartState;
+
+typedef enum
+{
+  APP_SHUTDOWN_IDLE = 0U,
+  APP_SHUTDOWN_PREPARE
+} App_ShutdownState;
 
 typedef enum
 {
@@ -262,6 +268,8 @@ static volatile uint8_t s_invStartRequested = 0U;
 static volatile uint8_t s_stopClearRequested = 0U;
 static volatile uint8_t s_frequencyToggleRequested = 0U;
 static volatile int16_t s_encoderDelta = 0;
+static volatile App_ShutdownState s_shutdownState =
+  APP_SHUTDOWN_IDLE;
 static volatile uint8_t s_displayRefreshRequested = 1U;
 static volatile uint8_t s_reportPending = 0U;
 
@@ -898,6 +906,24 @@ static void App_HandleStopClearRequest(void)
   s_invStartRequested = 0U;
   s_frequencyToggleRequested = 0U;
   s_encoderDelta = 0;
+
+  if (s_shutdownState == APP_SHUTDOWN_IDLE)
+  {
+    s_shutdownState = APP_SHUTDOWN_PREPARE;
+    if (s_pfcControlReady != 0U)
+    {
+      App_StopPfcSoftStart(NULL, VOLOOP_OK, APP_EVENT_STOP);
+    }
+    else
+    {
+      App_DisablePfcPwm();
+      App_ResetPfcSoftStart();
+    }
+    s_displayRefreshRequested = 1U;
+    return;
+  }
+
+  s_shutdownState = APP_SHUTDOWN_IDLE;
   App_DisableAllPwm();
   App_ResetPfcSoftStart();
   App_ResetInvSoftStart();
@@ -917,6 +943,12 @@ static void App_HandlePfcStartRequest(const PFC_InputTypeDef *input)
 {
   float initialReference;
   VOLOOP_StatusTypeDef status;
+
+  if (s_shutdownState == APP_SHUTDOWN_PREPARE)
+  {
+    s_pfcStartRequested = 0U;
+    return;
+  }
 
   if (s_pfcStartRequested == 0U)
   {
@@ -1042,6 +1074,14 @@ static void App_HandleInvRequests(void)
   VOLOOP_StatusTypeDef status;
   ThreePhOffInv_StateTypeDef state;
   int16_t encoderDelta;
+
+  if (s_shutdownState == APP_SHUTDOWN_PREPARE)
+  {
+    s_encoderDelta = 0;
+    s_frequencyToggleRequested = 0U;
+    s_invStartRequested = 0U;
+    return;
+  }
 
   encoderDelta = s_encoderDelta;
   s_encoderDelta = 0;
@@ -1176,6 +1216,11 @@ static void App_UpdateInvSoftStart(void)
 {
   float nextReference;
   VOLOOP_StatusTypeDef status;
+
+  if (s_shutdownState == APP_SHUTDOWN_PREPARE)
+  {
+    return;
+  }
 
   if (s_invSoftStartState != APP_INV_SOFT_START_RAMPING)
   {
@@ -1335,7 +1380,8 @@ static void App_RunInvControl(const ThreePhOffInv_InputTypeDef *input)
   }
 
   if ((state == THREEPHOFFINV_RUNNING) &&
-      (s_pfcSoftStartState != APP_PFC_SOFT_START_COMPLETE))
+      (s_pfcSoftStartState != APP_PFC_SOFT_START_COMPLETE) &&
+      (s_shutdownState != APP_SHUTDOWN_PREPARE))
   {
     status = VOLOOP_3phOffInv_Stop(&s_inverter);
     if (status != VOLOOP_OK)
@@ -1457,6 +1503,7 @@ static void App_DrawDisplay(void)
   App_PfcSnapshot pfc;
   App_InvSnapshot inverter;
   App_SystemFaultCode systemFault;
+  App_ShutdownState shutdownState;
   char line[APP_DISPLAY_LINE_SIZE];
   char busVoltage[16];
   char outputVoltage[16];
@@ -1466,6 +1513,7 @@ static void App_DrawDisplay(void)
   pfc = s_pfcSnapshot;
   inverter = s_invSnapshot;
   systemFault = s_systemFault;
+  shutdownState = s_shutdownState;
   if (primask == 0U)
   {
     __enable_irq();
@@ -1474,9 +1522,19 @@ static void App_DrawDisplay(void)
   (void)OLEDGFX_Clear();
   if (App_HasFault(&pfc, &inverter, systemFault) == 0U)
   {
-    (void)snprintf(line, sizeof(line), "PFC:%s PLL:%c",
-                   App_PfcStateText(pfc.state, pfc.softStartState),
-                   App_PllText(pfc.pllLock));
+    if (shutdownState == APP_SHUTDOWN_PREPARE)
+    {
+      (void)snprintf(line, sizeof(line), "PFC:%s PREP",
+                     App_PfcStateText(pfc.state,
+                                      pfc.softStartState));
+    }
+    else
+    {
+      (void)snprintf(line, sizeof(line), "PFC:%s PLL:%c",
+                     App_PfcStateText(pfc.state,
+                                      pfc.softStartState),
+                     App_PllText(pfc.pllLock));
+    }
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_1,
                        line, OLEDGFX_Clip);
 
@@ -1487,10 +1545,17 @@ static void App_DrawDisplay(void)
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_2,
                        line, OLEDGFX_Clip);
 
-    App_FormatTenths(outputVoltage, sizeof(outputVoltage),
-                     inverter.targetLineVoltagePeak);
-    (void)snprintf(line, sizeof(line), "SET:%sVpk",
-                   outputVoltage);
+    if (shutdownState == APP_SHUTDOWN_PREPARE)
+    {
+      (void)snprintf(line, sizeof(line), "B3:ALL OFF");
+    }
+    else
+    {
+      App_FormatTenths(outputVoltage, sizeof(outputVoltage),
+                       inverter.targetLineVoltagePeak);
+      (void)snprintf(line, sizeof(line), "SET:%sVpk",
+                     outputVoltage);
+    }
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_3,
                        line, OLEDGFX_Clip);
 
@@ -1503,8 +1568,16 @@ static void App_DrawDisplay(void)
   }
   else
   {
-    (void)snprintf(line, sizeof(line), "ERR S:%02u",
-                   (unsigned int)systemFault);
+    if (shutdownState == APP_SHUTDOWN_PREPARE)
+    {
+      (void)snprintf(line, sizeof(line), "PREP S:%02u",
+                     (unsigned int)systemFault);
+    }
+    else
+    {
+      (void)snprintf(line, sizeof(line), "ERR S:%02u",
+                     (unsigned int)systemFault);
+    }
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_1,
                        line, OLEDGFX_Clip);
 
@@ -1524,9 +1597,16 @@ static void App_DrawDisplay(void)
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_3,
                        line, OLEDGFX_Clip);
 
-    (void)snprintf(line, sizeof(line), "PWM P:%s I:%s",
-                   (pfc.pwmEnabled != 0U) ? "ON" : "OFF",
-                   (inverter.pwmEnabled != 0U) ? "ON" : "OFF");
+    if (shutdownState == APP_SHUTDOWN_PREPARE)
+    {
+      (void)snprintf(line, sizeof(line), "B3:OFF+CLR");
+    }
+    else
+    {
+      (void)snprintf(line, sizeof(line), "PWM P:%s I:%s",
+                     (pfc.pwmEnabled != 0U) ? "ON" : "OFF",
+                     (inverter.pwmEnabled != 0U) ? "ON" : "OFF");
+    }
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_4,
                        line, OLEDGFX_Clip);
   }
