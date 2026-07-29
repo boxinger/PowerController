@@ -21,7 +21,8 @@
  * on an unrestricted power source.
  */
 #define THREEPHINV_CONTROL_FREQUENCY_HZ_U32       (10000U)
-#define THREEPHINV_OUTPUT_FREQUENCY_HZ            (50.0f)
+#define THREEPHINV_OUTPUT_FREQUENCY_HZ            (60.0f)
+#define THREEPHINV_ALTERNATE_FREQUENCY_HZ         (30.0f)
 #define THREEPHINV_INITIAL_PHASE_RAD              (0.0f)
 #define THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V     (20.0f)
 #define THREEPHINV_TARGET_LINE_VOLTAGE_MIN_V      (10.0f)
@@ -65,7 +66,8 @@ typedef enum
   THREEPHINV_APP_FAULT_SYNC,
   THREEPHINV_APP_FAULT_INVERTER_STATE,
   THREEPHINV_APP_FAULT_INVALID_OUTPUT,
-  THREEPHINV_APP_FAULT_SET_VALUE
+  THREEPHINV_APP_FAULT_SET_VALUE,
+  THREEPHINV_APP_FAULT_SET_FREQUENCY
 } ThreePhInv_AppFaultCode;
 
 typedef enum
@@ -78,7 +80,8 @@ typedef enum
   THREEPHINV_EVENT_SYNC,
   THREEPHINV_EVENT_STATE,
   THREEPHINV_EVENT_OUTPUT,
-  THREEPHINV_EVENT_SET_VALUE
+  THREEPHINV_EVENT_SET_VALUE,
+  THREEPHINV_EVENT_SET_FREQUENCY
 } ThreePhInv_FaultEvent;
 
 typedef struct
@@ -111,6 +114,7 @@ static volatile uint8_t s_controlReady = 0U;
 static volatile uint8_t s_startRequested = 0U;
 static volatile uint8_t s_stopClearRequested = 0U;
 static volatile uint8_t s_resendRequested = 0U;
+static volatile uint8_t s_frequencyToggleRequested = 0U;
 static volatile uint8_t s_reportPending = 0U;
 static volatile uint8_t s_lastReportValid = 0U;
 static volatile uint8_t s_displayRefreshRequested = 1U;
@@ -120,6 +124,8 @@ static uint8_t s_serialAvailable = 0U;
 static uint8_t s_oledAvailable = 0U;
 static volatile float s_targetLineVoltagePeak =
   THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V;
+static volatile float s_targetOutputFrequency =
+  THREEPHINV_OUTPUT_FREQUENCY_HZ;
 static uint32_t s_lastDisplayTick = 0U;
 static char s_serialReport[THREEPHINV_SERIAL_REPORT_SIZE];
 
@@ -177,9 +183,12 @@ static void ThreePhInv_ReadInput(ThreePhOffInv_InputTypeDef *input)
   input->BusVoltage = Sample_GetTheoreticalVoltage(Sample_CH1);
   input->LineVoltageAB = Sample_GetTheoreticalVoltage(Sample_CH2);
   lineVoltageBC = Sample_GetTheoreticalVoltage(Sample_CH3);
+  
   input->LineVoltageAC = input->LineVoltageAB + lineVoltageBC;
-  input->PhaseCurrentA = Sample_GetTheoreticalCurrent(Sample_CH7);
-  input->PhaseCurrentB = Sample_GetTheoreticalCurrent(Sample_CH8);
+  // input->PhaseCurrentA = Sample_GetTheoreticalCurrent(Sample_CH7);
+  // input->PhaseCurrentB = Sample_GetTheoreticalCurrent(Sample_CH8);
+  input->PhaseCurrentA = 0.0f;
+  input->PhaseCurrentB = 0.0f;
 }
 
 static void ThreePhInv_UpdateSnapshot(
@@ -218,6 +227,7 @@ static uint8_t ThreePhInv_IsRuntimeFault(ThreePhInv_AppFaultCode fault)
 {
   return ((fault == THREEPHINV_APP_FAULT_START) ||
           (fault == THREEPHINV_APP_FAULT_SET_VALUE) ||
+          (fault == THREEPHINV_APP_FAULT_SET_FREQUENCY) ||
           (fault == THREEPHINV_APP_FAULT_STOP) ||
           (fault == THREEPHINV_APP_FAULT_CLEAR) ||
           (fault == THREEPHINV_APP_FAULT_SYNC) ||
@@ -354,6 +364,7 @@ static void ThreePhInv_HandleControlRequests(void)
   {
     s_stopClearRequested = 0U;
     s_startRequested = 0U;
+    s_frequencyToggleRequested = 0U;
     ThreePhInv_DisableAllPwm();
 
     if (s_appFault != THREEPHINV_APP_FAULT_NONE)
@@ -379,6 +390,42 @@ static void ThreePhInv_HandleControlRequests(void)
       }
     }
     return;
+  }
+
+  if (s_frequencyToggleRequested != 0U)
+  {
+    float requestedFrequency;
+
+    s_frequencyToggleRequested = 0U;
+    if (s_appFault != THREEPHINV_APP_FAULT_NONE)
+    {
+      return;
+    }
+
+    state = VOLOOP_3phOffInv_GetState(&s_inverter);
+    if ((state != THREEPHOFFINV_DISABLED) &&
+        (state != THREEPHOFFINV_RUNNING))
+    {
+      return;
+    }
+
+    requestedFrequency =
+      (s_targetOutputFrequency == THREEPHINV_OUTPUT_FREQUENCY_HZ) ?
+      THREEPHINV_ALTERNATE_FREQUENCY_HZ :
+      THREEPHINV_OUTPUT_FREQUENCY_HZ;
+    status = VOLOOP_3phOffInv_SetFrequency(
+      &s_inverter, requestedFrequency);
+    if (status != VOLOOP_OK)
+    {
+      ThreePhInv_LatchFault(THREEPHINV_APP_FAULT_SET_FREQUENCY,
+                            THREEPHINV_EVENT_SET_FREQUENCY, status);
+      return;
+    }
+
+    s_targetOutputFrequency = requestedFrequency;
+    ThreePhInv_UpdateSnapshot(NULL, NULL, status,
+                              THREEPHINV_EVENT_SET_FREQUENCY);
+    s_displayRefreshRequested = 1U;
   }
 
   if (s_startRequested != 0U)
@@ -545,9 +592,10 @@ static void ThreePhInv_DrawDisplay(void)
   }
   else
   {
-    (void)snprintf(line, sizeof(line), "S:%s P:%s",
+    (void)snprintf(line, sizeof(line), "S:%s P:%s F:%u",
                    ThreePhInv_StateText(snapshot.state),
-                   (snapshot.pwmEnabled != 0U) ? "ON" : "OFF");
+                   (snapshot.pwmEnabled != 0U) ? "ON" : "OFF",
+                   (unsigned int)(snapshot.frequency + 0.5f));
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_1,
                        line, OLEDGFX_Clip);
 
@@ -729,6 +777,11 @@ void Scheduler_Button2Callback(void)
 void Scheduler_Button3Callback(void)
 {
   s_resendRequested = 1U;
+}
+
+void Scheduler_EncoderButtonCallback(void)
+{
+  s_frequencyToggleRequested = 1U;
 }
 
 void App_HRTIM_RepetitionEventCallback(void)
