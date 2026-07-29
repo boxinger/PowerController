@@ -7,6 +7,7 @@
 
 #include "PWM.h"
 #include "analogOutput.h"
+#include "buttonAndLED.h"
 #include "encoder.h"
 #include "main.h"
 #include "oledgfx.h"
@@ -39,14 +40,23 @@
 
 /* PFC power-stage and controller parameters migrated from pfcapp.c. */
 #define APP_PFC_LINE_FREQUENCY_HZ                 (50.0f)
-#define APP_PFC_TARGET_BUS_VOLTAGE_V              (24.0f)
+#define APP_PFC_TARGET_BUS_VOLTAGE_V              (65.0f)
 #define APP_PFC_MAX_GRID_CURRENT_A                (10.0f)
-#define APP_PFC_BUS_OVERVOLTAGE_V                 (100.0f)
+#define APP_PFC_BUS_OVERVOLTAGE_V                 (80.0f)
 #define APP_PFC_GRID_OVERCURRENT_A                (10.2f)
 #define APP_PFC_GRID_CURRENT_POLARITY             (-1.0f)
 #define APP_PFC_MIN_HIGH_FREQUENCY_DUTY           (0.05f)
 #define APP_PFC_MAX_HIGH_FREQUENCY_DUTY           (0.95f)
 #define APP_PFC_ZERO_CROSSING_DEADBAND            (0.20f)
+#define APP_PFC_SOFT_START_HEADROOM_V              (0.5f)
+#define APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32    (1000U)
+#define APP_PFC_SOFT_START_UPDATE_DIVIDER           \
+  (APP_CONTROL_FREQUENCY_HZ_U32 /                   \
+   APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32)
+#define APP_PFC_SOFT_START_SLEW_RATE_V_PER_S       (6.0f)
+#define APP_PFC_SOFT_START_STEP_V                   \
+  (APP_PFC_SOFT_START_SLEW_RATE_V_PER_S /           \
+   (float)APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32)
 #define APP_PFC_LINE_DETECT_THRESHOLD_V           (1.0f)
 #define APP_PFC_LINE_DETECT_WINDOW_SAMPLES        \
   (APP_CONTROL_FREQUENCY_HZ_U32 / 20U)
@@ -69,12 +79,12 @@
 #define APP_INV_DEFAULT_FREQUENCY_HZ              (60.0f)
 #define APP_INV_ALTERNATE_FREQUENCY_HZ            (30.0f)
 #define APP_INV_INITIAL_PHASE_RAD                 (0.0f)
-#define APP_INV_TARGET_LINE_VOLTAGE_PEAK_V        (20.0f)
-#define APP_INV_TARGET_LINE_VOLTAGE_MIN_V         (10.0f)
+#define APP_INV_TARGET_LINE_VOLTAGE_PEAK_V        (5.0f)
+#define APP_INV_TARGET_LINE_VOLTAGE_MIN_V         (5.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_MAX_V         (50.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_STEP_V        (0.5f)
 #define APP_INV_BUS_UNDERVOLTAGE_V                (5.0f)
-#define APP_INV_BUS_OVERVOLTAGE_V                 (60.0f)
+#define APP_INV_BUS_OVERVOLTAGE_V                 (80.0f)
 #define APP_INV_LINE_OVERVOLTAGE_V                (60.0f)
 #define APP_INV_PHASE_OVERCURRENT_A               (3.0f)
 #define APP_INV_VOLTAGE_PI_GAIN                   (0.001f)
@@ -93,6 +103,13 @@ typedef enum
   APP_SYSTEM_FAULT_OLED_INIT = 3U,
   APP_SYSTEM_FAULT_SAMPLE_INIT = 4U
 } App_SystemFaultCode;
+
+typedef enum
+{
+  APP_PFC_SOFT_START_IDLE = 0U,
+  APP_PFC_SOFT_START_RAMPING,
+  APP_PFC_SOFT_START_COMPLETE
+} App_PfcSoftStartState;
 
 typedef enum
 {
@@ -137,7 +154,8 @@ typedef enum
   APP_EVENT_SET_VALUE,
   APP_EVENT_SET_FREQUENCY,
   APP_EVENT_STATE,
-  APP_EVENT_SERIAL
+  APP_EVENT_SERIAL,
+  APP_EVENT_SOFT_START
 } App_EventCode;
 
 typedef enum
@@ -162,7 +180,9 @@ typedef struct
   VOLOOP_StatusTypeDef status;
   App_EventCode event;
   App_PfcFaultCode appFault;
+  App_PfcSoftStartState softStartState;
   float pllFrequency;
+  float softStartReference;
   float currentReference;
   float currentAmplitudeReference;
   float modulation;
@@ -230,6 +250,14 @@ static volatile uint8_t s_reportPending = 0U;
 static uint8_t s_serialAvailable = 0U;
 static uint8_t s_oledAvailable = 0U;
 static uint32_t s_lastDisplayTick = 0U;
+static App_PfcSoftStartState s_pfcSoftStartState =
+  APP_PFC_SOFT_START_IDLE;
+static float s_pfcSoftStartInitialReference =
+  APP_PFC_TARGET_BUS_VOLTAGE_V;
+static float s_pfcSoftStartReference =
+  APP_PFC_TARGET_BUS_VOLTAGE_V;
+static uint32_t s_pfcSoftStartStep = 0U;
+static uint32_t s_pfcSoftStartUpdateDivider = 0U;
 static volatile float s_targetLineVoltagePeak =
   APP_INV_TARGET_LINE_VOLTAGE_PEAK_V;
 static volatile float s_targetOutputFrequency =
@@ -239,6 +267,7 @@ static char s_serialReport[APP_SERIAL_REPORT_SIZE];
 static void App_DisablePfcPwm(void);
 static void App_DisableInverterPwm(void);
 static void App_DisableAllPwm(void);
+static void App_ResetPfcSoftStart(void);
 static void App_UpdatePfcSnapshot(const PFC_InputTypeDef *input,
                                   const PFC_OutputTypeDef *output,
                                   VOLOOP_StatusTypeDef status,
@@ -425,6 +454,7 @@ static void App_LatchPfcFault(App_PfcFaultCode fault, App_EventCode event,
                               VOLOOP_StatusTypeDef status)
 {
   App_DisablePfcPwm();
+  App_ResetPfcSoftStart();
   if (s_pfcAppFault == APP_PFC_FAULT_NONE)
   {
     s_pfcAppFault = fault;
@@ -657,7 +687,9 @@ static void App_UpdatePfcSnapshot(const PFC_InputTypeDef *input,
   s_pfcSnapshot.status = status;
   s_pfcSnapshot.event = event;
   s_pfcSnapshot.appFault = s_pfcAppFault;
+  s_pfcSnapshot.softStartState = s_pfcSoftStartState;
   s_pfcSnapshot.pllFrequency = s_pfc.PLL.Frequency;
+  s_pfcSnapshot.softStartReference = s_pfcSoftStartReference;
   s_pfcSnapshot.currentReference =
     VOLOOP_PFC_GetCurrentReference(&s_pfc);
   s_pfcSnapshot.currentAmplitudeReference =
@@ -708,12 +740,49 @@ static void App_UpdateInvSnapshot(const ThreePhOffInv_InputTypeDef *input,
   s_invSnapshot.pwmEnabled = s_invPwmEnabled;
 }
 
+static void App_ResetPfcSoftStart(void)
+{
+  s_pfcSoftStartState = APP_PFC_SOFT_START_IDLE;
+  s_pfcSoftStartInitialReference = APP_PFC_TARGET_BUS_VOLTAGE_V;
+  s_pfcSoftStartReference = APP_PFC_TARGET_BUS_VOLTAGE_V;
+  s_pfcSoftStartStep = 0U;
+  s_pfcSoftStartUpdateDivider = 0U;
+}
+
+static void App_StopPfcSoftStart(const PFC_InputTypeDef *input,
+                                 VOLOOP_StatusTypeDef status,
+                                 App_EventCode event)
+{
+  PFC_StateTypeDef state;
+  VOLOOP_StatusTypeDef stopStatus;
+
+  App_DisablePfcPwm();
+  state = VOLOOP_PFC_GetState(&s_pfc);
+  if ((state == PFC_WAIT_PLL) || (state == PFC_RUNNING) ||
+      (state == PFC_CURRENT_LIMIT))
+  {
+    stopStatus = VOLOOP_PFC_Stop(&s_pfc);
+    if (stopStatus != VOLOOP_OK)
+    {
+      App_LatchPfcFault(APP_PFC_FAULT_STOP, APP_EVENT_STOP, stopStatus);
+      return;
+    }
+  }
+
+  App_ClearPfcOutputSnapshot();
+  App_UpdatePfcSnapshot(input, NULL, status, event);
+  App_QueueReport(APP_REPORT_PFC, event, status, 0U, SERIAL_STATUS_OK);
+  App_ResetPfcSoftStart();
+  s_displayRefreshRequested = 1U;
+}
+
 static void App_ClearPfcRuntimeFault(void)
 {
   PFC_StateTypeDef state;
   VOLOOP_StatusTypeDef status = VOLOOP_OK;
 
   App_DisablePfcPwm();
+  App_ResetPfcSoftStart();
   state = VOLOOP_PFC_GetState(&s_pfc);
   if ((state == PFC_WAIT_PLL) || (state == PFC_RUNNING) ||
       (state == PFC_CURRENT_LIMIT))
@@ -795,6 +864,7 @@ static void App_HandleStopClearRequest(void)
   s_frequencyToggleRequested = 0U;
   s_encoderDelta = 0;
   App_DisableAllPwm();
+  App_ResetPfcSoftStart();
 
   if (s_pfcControlReady != 0U)
   {
@@ -807,8 +877,9 @@ static void App_HandleStopClearRequest(void)
   s_displayRefreshRequested = 1U;
 }
 
-static void App_HandlePfcStartRequest(void)
+static void App_HandlePfcStartRequest(const PFC_InputTypeDef *input)
 {
+  float initialReference;
   VOLOOP_StatusTypeDef status;
 
   if (s_pfcStartRequested == 0U)
@@ -826,17 +897,108 @@ static void App_HandlePfcStartRequest(void)
     return;
   }
 
+  if ((input == NULL) || !isfinite(input->BusVoltage) ||
+      (input->BusVoltage < 0.0f))
+  {
+    App_StopPfcSoftStart(input, VOLOOP_INVALID_PARAM,
+                         APP_EVENT_SOFT_START);
+    return;
+  }
+
   if (VOLOOP_PFC_GetState(&s_pfc) == PFC_DISABLED)
   {
+    initialReference = APP_PFC_TARGET_BUS_VOLTAGE_V;
+    if (input->BusVoltage < APP_PFC_TARGET_BUS_VOLTAGE_V)
+    {
+      initialReference =
+        input->BusVoltage + APP_PFC_SOFT_START_HEADROOM_V;
+      if (initialReference > APP_PFC_TARGET_BUS_VOLTAGE_V)
+      {
+        initialReference = APP_PFC_TARGET_BUS_VOLTAGE_V;
+      }
+    }
+
+    s_pfcSoftStartInitialReference = initialReference;
+    s_pfcSoftStartReference = initialReference;
+    s_pfcSoftStartStep = 0U;
+    s_pfcSoftStartUpdateDivider = 0U;
+
+    status = VOLOOP_PFC_SetValue(&s_pfc, initialReference,
+                                 APP_PFC_MAX_GRID_CURRENT_A);
+    if (status != VOLOOP_OK)
+    {
+      App_StopPfcSoftStart(input, status, APP_EVENT_SET_VALUE);
+      return;
+    }
+
     status = VOLOOP_PFC_Start(&s_pfc);
     if (status != VOLOOP_OK)
     {
       App_LatchPfcFault(APP_PFC_FAULT_START, APP_EVENT_START, status);
       return;
     }
-    App_UpdatePfcSnapshot(NULL, NULL, status, APP_EVENT_START);
+
+    s_pfcSoftStartState =
+      (initialReference >= APP_PFC_TARGET_BUS_VOLTAGE_V)
+        ? APP_PFC_SOFT_START_COMPLETE
+        : APP_PFC_SOFT_START_RAMPING;
+    App_UpdatePfcSnapshot(input, NULL, status, APP_EVENT_START);
   }
   s_displayRefreshRequested = 1U;
+}
+
+static void App_UpdatePfcSoftStart(const PFC_InputTypeDef *input)
+{
+  PFC_StateTypeDef state;
+  VOLOOP_StatusTypeDef status;
+
+  if (s_pfcSoftStartState != APP_PFC_SOFT_START_RAMPING)
+  {
+    return;
+  }
+  if (s_linePresent == 0U)
+  {
+    App_ResetPfcSoftStart();
+    return;
+  }
+
+  state = VOLOOP_PFC_GetState(&s_pfc);
+  if ((state != PFC_WAIT_PLL) && (state != PFC_RUNNING) &&
+      (state != PFC_CURRENT_LIMIT))
+  {
+    App_ResetPfcSoftStart();
+    return;
+  }
+
+  s_pfcSoftStartUpdateDivider++;
+  if (s_pfcSoftStartUpdateDivider < APP_PFC_SOFT_START_UPDATE_DIVIDER)
+  {
+    return;
+  }
+  s_pfcSoftStartUpdateDivider = 0U;
+
+  s_pfcSoftStartStep++;
+  s_pfcSoftStartReference =
+    s_pfcSoftStartInitialReference +
+    ((float)s_pfcSoftStartStep * APP_PFC_SOFT_START_STEP_V);
+  if (s_pfcSoftStartReference >= APP_PFC_TARGET_BUS_VOLTAGE_V)
+  {
+    s_pfcSoftStartReference = APP_PFC_TARGET_BUS_VOLTAGE_V;
+  }
+
+  status = VOLOOP_PFC_SetValue(&s_pfc, s_pfcSoftStartReference,
+                               APP_PFC_MAX_GRID_CURRENT_A);
+  if (status != VOLOOP_OK)
+  {
+    App_StopPfcSoftStart(input, status, APP_EVENT_SET_VALUE);
+    return;
+  }
+
+  if (s_pfcSoftStartReference >= APP_PFC_TARGET_BUS_VOLTAGE_V)
+  {
+    s_pfcSoftStartState = APP_PFC_SOFT_START_COMPLETE;
+    s_displayRefreshRequested = 1U;
+  }
 }
 
 static void App_HandleInvRequests(void)
@@ -933,6 +1095,7 @@ static void App_HandleInvRequests(void)
 
   if ((s_invControlReady == 0U) ||
       (s_invAppFault != APP_INV_FAULT_NONE) ||
+      (s_pfcSoftStartState != APP_PFC_SOFT_START_COMPLETE) ||
       (VOLOOP_3phOffInv_GetFaultCode(&s_inverter) !=
        THREEPHOFFINV_FAULT_NONE))
   {
@@ -999,6 +1162,7 @@ static void App_RunPfcControl(const PFC_InputTypeDef *input)
 
   if (s_linePresent == 0U)
   {
+    App_ResetPfcSoftStart();
     if ((state == PFC_WAIT_PLL) || (state == PFC_RUNNING) ||
         (state == PFC_CURRENT_LIMIT))
     {
@@ -1099,8 +1263,14 @@ static void App_RunInvControl(const ThreePhOffInv_InputTypeDef *input)
   App_UpdateInvSnapshot(input, &output, status, APP_EVENT_NONE);
 }
 
-static const char *App_PfcStateText(PFC_StateTypeDef state)
+static const char *App_PfcStateText(PFC_StateTypeDef state,
+                                    App_PfcSoftStartState softStartState)
 {
+  if (softStartState == APP_PFC_SOFT_START_RAMPING)
+  {
+    return "SOFT";
+  }
+
   switch (state)
   {
     case PFC_DISABLED:
@@ -1181,7 +1351,7 @@ static void App_DrawDisplay(void)
   if (App_HasFault(&pfc, &inverter, systemFault) == 0U)
   {
     (void)snprintf(line, sizeof(line), "PFC:%s PLL:%c",
-                   App_PfcStateText(pfc.state),
+                   App_PfcStateText(pfc.state, pfc.softStartState),
                    App_PllText(pfc.pllLock));
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_1,
                        line, OLEDGFX_Clip);
@@ -1213,7 +1383,7 @@ static void App_DrawDisplay(void)
                        line, OLEDGFX_Clip);
 
     (void)snprintf(line, sizeof(line), "P:%s %c A:%02u/%u",
-                   App_PfcStateText(pfc.state),
+                   App_PfcStateText(pfc.state, pfc.softStartState),
                    App_PllText(pfc.pllLock),
                    (unsigned int)pfc.appFault,
                    (unsigned int)pfc.libraryFault);
@@ -1334,7 +1504,8 @@ static void App_ServiceSerialReport(void)
     length = snprintf(
       s_serialReport, sizeof(s_serialReport),
       "APP ERROR src=%u event=%u status=%u sys=%u "
-      "p_app=%u p_state=%u p_fault=%u pll_lock=%u pll_state=%u "
+      "p_app=%u p_state=%u p_fault=%u p_ss=%u p_ssref_dV=%ld "
+      "pll_lock=%u pll_state=%u "
       "pll_nco=%u pll_mHz=%ld raw_vin=%u raw_iin=%u raw_bus=%u "
       "vin_dV=%ld iin_dA=%ld bus_dV=%ld iref_mA=%ld "
       "iref_peak_mA=%ld p_pwm=%u p_left_ppm=%ld p_right_ppm=%ld "
@@ -1348,6 +1519,9 @@ static void App_ServiceSerialReport(void)
       (unsigned int)report.pfc.appFault,
       (unsigned int)report.pfc.state,
       (unsigned int)report.pfc.libraryFault,
+      (unsigned int)report.pfc.softStartState,
+      (long)App_ScaleFloat(
+        report.pfc.softStartReference, APP_VALUE_TENTHS_SCALE),
       (unsigned int)report.pfc.pllLock,
       (unsigned int)report.pfc.pllState,
       (unsigned int)report.pfc.ncoState,
@@ -1465,12 +1639,15 @@ void Scheduler_EncoderButtonCallback(void)
 
 void App_HRTIM_RepetitionEventCallback(void)
 {
+  LED_SetLED1State(0U);
+
   PFC_InputTypeDef pfcInput = { 0 };
   ThreePhOffInv_InputTypeDef invInput = { 0 };
 
   if (s_sharedControlReady == 0U)
   {
     App_DisableAllPwm();
+    LED_SetLED1State(1U);
     return;
   }
 
@@ -1479,11 +1656,13 @@ void App_HRTIM_RepetitionEventCallback(void)
   (void)App_UpdateLinePresence(pfcInput.GridVoltage);
 
   App_HandleStopClearRequest();
-  App_HandlePfcStartRequest();
+  App_HandlePfcStartRequest(&pfcInput);
+  App_UpdatePfcSoftStart(&pfcInput);
   App_HandleInvRequests();
 
   App_RunPfcControl(&pfcInput);
   App_RunInvControl(&invInput);
+  LED_SetLED1State(1U);
 }
 
 void app_Run(void)
@@ -1589,6 +1768,7 @@ void app_Run(void)
   };
   VOLOOP_StatusTypeDef status;
 
+  LED_SetLED1State(1U);
   App_DisableAllPwm();
 
   if (serial_stream_init(&huart1) == SERIAL_STATUS_OK)
