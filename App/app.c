@@ -19,8 +19,8 @@
 #include "voloop_pid.h"
 
 /* Shared scheduling and diagnostics. */
-#define APP_CONTROL_FREQUENCY_HZ_U32              (10000U)
-#define APP_CONTROL_FREQUENCY_HZ                  (10000.0f)
+#define APP_CONTROL_FREQUENCY_HZ_U32              (5000U)
+#define APP_CONTROL_FREQUENCY_HZ                  (5000.0f)
 #define APP_DISPLAY_PERIOD_MS                     (200U)
 #define APP_DISPLAY_LINE_SIZE                     (40U)
 #define APP_SERIAL_REPORT_SIZE                    (768U)
