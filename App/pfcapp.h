@@ -1,5 +1,5 @@
-#ifndef APP_H
-#define APP_H
+#ifndef PFCAPP_H
+#define PFCAPP_H
 
 void pfcApp_Run(void);
 
