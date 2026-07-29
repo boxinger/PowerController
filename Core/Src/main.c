@@ -32,6 +32,7 @@
 #include "threePhaseInv.h"
 #include "pfcApp.h"
 #include "multi_freq.h"
+#include "app.h"
 
 /* USER CODE END Includes */
 
@@ -108,9 +109,7 @@ int main(void)
   MX_DAC1_Init();
   /* USER CODE BEGIN 2 */
 
-  // threePhaseInv_Run();
-  pfcApp_Run();
-  // multifreq_run();
+  app_Run();
 
   /* USER CODE END 2 */
 
