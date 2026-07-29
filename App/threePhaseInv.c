@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include "PWM.h"
+#include "encoder.h"
 #include "main.h"
 #include "oledgfx.h"
 #include "sample.h"
@@ -23,6 +24,9 @@
 #define THREEPHINV_OUTPUT_FREQUENCY_HZ            (50.0f)
 #define THREEPHINV_INITIAL_PHASE_RAD              (0.0f)
 #define THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V     (20.0f)
+#define THREEPHINV_TARGET_LINE_VOLTAGE_MIN_V      (10.0f)
+#define THREEPHINV_TARGET_LINE_VOLTAGE_MAX_V      (25.0f)
+#define THREEPHINV_TARGET_LINE_VOLTAGE_STEP_V      (0.5f)
 
 #define THREEPHINV_BUS_UNDERVOLTAGE_V              (5.0f)
 #define THREEPHINV_BUS_OVERVOLTAGE_V               (60.0f)
@@ -114,6 +118,8 @@ static volatile uint8_t s_pwmEnabled = 0U;
 
 static uint8_t s_serialAvailable = 0U;
 static uint8_t s_oledAvailable = 0U;
+static volatile float s_targetLineVoltagePeak =
+  THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V;
 static uint32_t s_lastDisplayTick = 0U;
 static char s_serialReport[THREEPHINV_SERIAL_REPORT_SIZE];
 
@@ -391,7 +397,7 @@ static void ThreePhInv_HandleControlRequests(void)
 
     ThreePhInv_DisableAllPwm();
     status = VOLOOP_3phOffInv_SetLineVoltagePeak(
-      &s_inverter, THREEPHINV_TARGET_LINE_VOLTAGE_PEAK_V);
+      &s_inverter, s_targetLineVoltagePeak);
     if (status != VOLOOP_OK)
     {
       ThreePhInv_LatchFault(THREEPHINV_APP_FAULT_SET_VALUE,
@@ -412,6 +418,59 @@ static void ThreePhInv_HandleControlRequests(void)
       s_displayRefreshRequested = 1U;
     }
   }
+}
+
+static void ThreePhInv_ServiceEncoder(void)
+{
+  int16_t delta;
+  float requestedVoltage;
+  VOLOOP_StatusTypeDef status;
+  ThreePhOffInv_StateTypeDef state;
+
+  delta = Encoder_PopCount();
+  if (delta == 0)
+  {
+    return;
+  }
+  if (s_appFault != THREEPHINV_APP_FAULT_NONE)
+  {
+    return;
+  }
+
+  state = VOLOOP_3phOffInv_GetState(&s_inverter);
+  if ((state != THREEPHOFFINV_DISABLED) &&
+      (state != THREEPHOFFINV_RUNNING))
+  {
+    return;
+  }
+
+  requestedVoltage =
+    s_targetLineVoltagePeak +
+    ((float)delta * THREEPHINV_TARGET_LINE_VOLTAGE_STEP_V);
+  if (requestedVoltage < THREEPHINV_TARGET_LINE_VOLTAGE_MIN_V)
+  {
+    requestedVoltage = THREEPHINV_TARGET_LINE_VOLTAGE_MIN_V;
+  }
+  else if (requestedVoltage > THREEPHINV_TARGET_LINE_VOLTAGE_MAX_V)
+  {
+    requestedVoltage = THREEPHINV_TARGET_LINE_VOLTAGE_MAX_V;
+  }
+  if (requestedVoltage == s_targetLineVoltagePeak)
+  {
+    return;
+  }
+
+  status = VOLOOP_3phOffInv_SetLineVoltagePeak(
+    &s_inverter, requestedVoltage);
+  if (status != VOLOOP_OK)
+  {
+    ThreePhInv_LatchFault(THREEPHINV_APP_FAULT_SET_VALUE,
+                          THREEPHINV_EVENT_SET_VALUE, status);
+    return;
+  }
+
+  s_targetLineVoltagePeak = requestedVoltage;
+  s_displayRefreshRequested = 1U;
 }
 
 static void ThreePhInv_CopyLiveSnapshot(ThreePhInv_Snapshot *snapshot)
@@ -494,8 +553,9 @@ static void ThreePhInv_DrawDisplay(void)
 
     ThreePhInv_FormatTenths(first, sizeof(first),
                             snapshot.input.BusVoltage);
-    ThreePhInv_FormatTenths(second, sizeof(second), snapshot.frequency);
-    (void)snprintf(line, sizeof(line), "B:%s F:%s", first, second);
+    ThreePhInv_FormatTenths(second, sizeof(second),
+                            s_targetLineVoltagePeak);
+    (void)snprintf(line, sizeof(line), "B:%s T:%s", first, second);
     OLEDGFX_ShowString(OLEDGFX_COL_1, OLEDGFX_LINE_2,
                        line, OLEDGFX_Clip);
 
@@ -847,6 +907,7 @@ void threePhaseInv_Run(void)
                           THREEPHINV_EVENT_INIT, VOLOOP_ERROR);
   }
   ThreePhInv_DisableAllPwm();
+  Encoder_Init();
 
   inverterStatus = VOLOOP_3phOffInv_Init(&s_inverter, &init);
   if (inverterStatus != VOLOOP_OK)
@@ -865,6 +926,7 @@ void threePhaseInv_Run(void)
 
   while (1)
   {
+    ThreePhInv_ServiceEncoder();
     ThreePhInv_ServiceSerialReport();
     ThreePhInv_ServiceDisplay();
   }
