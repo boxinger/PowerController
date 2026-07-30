@@ -47,7 +47,7 @@
 #define APP_PFC_GRID_CURRENT_POLARITY             (-1.0f)
 #define APP_PFC_MIN_HIGH_FREQUENCY_DUTY           (0.05f)
 #define APP_PFC_MAX_HIGH_FREQUENCY_DUTY           (0.95f)
-#define APP_PFC_ZERO_CROSSING_DEADBAND            (0.10f)
+#define APP_PFC_ZERO_CROSSING_DEADBAND            (0.05f)
 #define APP_PFC_SOFT_START_HEADROOM_V              (0.5f)
 #define APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32    (50U)
 #define APP_PFC_SOFT_START_UPDATE_DIVIDER           \
@@ -64,8 +64,8 @@
 #define APP_PFC_PLL_ZERO_HZ                       (2.12f)
 #define APP_PFC_BUS_VOLTAGE_GAIN                  (0.085f)
 #define APP_PFC_BUS_VOLTAGE_ZERO_HZ               (0.9f)
-#define APP_PFC_GRID_CURRENT_GAIN                 (0.024f)
-#define APP_PFC_GRID_CURRENT_ZERO_HZ              (35.0f)
+#define APP_PFC_GRID_CURRENT_GAIN                 (0.02f)
+#define APP_PFC_GRID_CURRENT_ZERO_HZ              (200.0f)
 
 /* Three-phase inverter sampling and PWM routing. */
 #define APP_INV_BUS_VOLTAGE_CHANNEL               (Sample_CH12)
