@@ -108,6 +108,7 @@ float Sample_GetTheoreticalVoltage(Sample_ChannelTypeDef channel);
  * @note 换算公式包含 1.65 V 偏置和固定比例 3.049。
  */
 float Sample_GetTheoreticalCurrent(Sample_ChannelTypeDef channel);
+float Sample_GetTheoreticalCurrent10mOhm(Sample_ChannelTypeDef channel);
 // float Sample_GetActualVoltage(Sample_ChannelTypeDef channel);
 
 

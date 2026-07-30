@@ -41,19 +41,19 @@
 /* PFC power-stage and controller parameters migrated from pfcapp.c. */
 #define APP_PFC_LINE_FREQUENCY_HZ                 (50.0f)
 #define APP_PFC_TARGET_BUS_VOLTAGE_V              (65.0f)
-#define APP_PFC_MAX_GRID_CURRENT_A                (4.0f)
+#define APP_PFC_MAX_GRID_CURRENT_A                (6.0f)
 #define APP_PFC_BUS_OVERVOLTAGE_V                 (80.0f)
-#define APP_PFC_GRID_OVERCURRENT_A                (4.1f)
+#define APP_PFC_GRID_OVERCURRENT_A                (6.1f)
 #define APP_PFC_GRID_CURRENT_POLARITY             (-1.0f)
 #define APP_PFC_MIN_HIGH_FREQUENCY_DUTY           (0.05f)
 #define APP_PFC_MAX_HIGH_FREQUENCY_DUTY           (0.95f)
-#define APP_PFC_ZERO_CROSSING_DEADBAND            (0.20f)
+#define APP_PFC_ZERO_CROSSING_DEADBAND            (0.10f)
 #define APP_PFC_SOFT_START_HEADROOM_V              (0.5f)
-#define APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32    (1000U)
+#define APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32    (50U)
 #define APP_PFC_SOFT_START_UPDATE_DIVIDER           \
   (APP_CONTROL_FREQUENCY_HZ_U32 /                   \
    APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32)
-#define APP_PFC_SOFT_START_SLEW_RATE_V_PER_S       (6.0f)
+#define APP_PFC_SOFT_START_SLEW_RATE_V_PER_S       (5.0f)
 #define APP_PFC_SOFT_START_STEP_V                   \
   (APP_PFC_SOFT_START_SLEW_RATE_V_PER_S /           \
    (float)APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32)
@@ -62,10 +62,10 @@
   (APP_CONTROL_FREQUENCY_HZ_U32 / 20U)
 #define APP_PFC_PLL_GAIN                          (4.24f)
 #define APP_PFC_PLL_ZERO_HZ                       (2.12f)
-#define APP_PFC_BUS_VOLTAGE_GAIN                  (0.00118f)
-#define APP_PFC_BUS_VOLTAGE_ZERO_HZ               (35.31f)
-#define APP_PFC_GRID_CURRENT_GAIN                 (0.0513f)
-#define APP_PFC_GRID_CURRENT_ZERO_HZ              (400.21f)
+#define APP_PFC_BUS_VOLTAGE_GAIN                  (0.085f)
+#define APP_PFC_BUS_VOLTAGE_ZERO_HZ               (0.9f)
+#define APP_PFC_GRID_CURRENT_GAIN                 (0.024f)
+#define APP_PFC_GRID_CURRENT_ZERO_HZ              (35.0f)
 
 /* Three-phase inverter sampling and PWM routing. */
 #define APP_INV_BUS_VOLTAGE_CHANNEL               (Sample_CH12)
@@ -83,7 +83,7 @@
 #define APP_INV_TARGET_LINE_VOLTAGE_MIN_V         (5.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_MAX_V         (50.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_STEP_V        (0.5f)
-#define APP_INV_SOFT_START_UPDATE_FREQUENCY_U32   (1000U)
+#define APP_INV_SOFT_START_UPDATE_FREQUENCY_U32   (50U)
 #define APP_INV_SOFT_START_UPDATE_DIVIDER          \
   (APP_CONTROL_FREQUENCY_HZ_U32 /                  \
    APP_INV_SOFT_START_UPDATE_FREQUENCY_U32)
@@ -673,7 +673,7 @@ static void App_ReadPfcInput(PFC_InputTypeDef *input)
     Sample_GetTheoreticalVoltage(APP_PFC_GRID_VOLTAGE_CHANNEL);
   input->GridCurrent =
     APP_PFC_GRID_CURRENT_POLARITY *
-    Sample_GetTheoreticalCurrent(APP_PFC_GRID_CURRENT_CHANNEL);
+    Sample_GetTheoreticalCurrent10mOhm(APP_PFC_GRID_CURRENT_CHANNEL);
   input->BusVoltage =
     Sample_GetTheoreticalVoltage(APP_PFC_BUS_VOLTAGE_CHANNEL);
 }
