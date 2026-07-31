@@ -77,6 +77,12 @@
 #define APP_INV_PHASE_B_PWM_TIMER                 (PWM_TIMERB)
 #define APP_INV_PHASE_C_PWM_TIMER                 (PWM_TIMERC)
 
+/* Output-voltage correction: corrected voltage = K * reported voltage + B. */
+#define APP_INV_VAB_CORRECTION_K                    (62.5978f)
+#define APP_INV_VAB_CORRECTION_X0_V                  (1.65333f)
+#define APP_INV_VBC_CORRECTION_K                    (62.0990f)
+#define APP_INV_VBC_CORRECTION_X0_V                  (1.6423f)
+
 /* Three-phase inverter parameters migrated from threePhaseInv.c. */
 #define APP_INV_PFC_INTERLOCK_ENABLED             (0U)
 #define APP_INV_DEFAULT_FREQUENCY_HZ              (60.0f)
@@ -683,6 +689,16 @@ static void App_ReadPfcInput(PFC_InputTypeDef *input)
     Sample_GetTheoreticalVoltage(APP_PFC_BUS_VOLTAGE_CHANNEL);
 }
 
+static float App_CorrectOutputVoltageVab()
+{
+  return APP_INV_VAB_CORRECTION_K*(Sample_GetPinVoltage(APP_INV_LINE_VOLTAGE_AB_CHANNEL) - APP_INV_VAB_CORRECTION_X0_V);
+}
+
+static float App_CorrectOutputVoltageVbc()
+{
+  return APP_INV_VBC_CORRECTION_K*(Sample_GetPinVoltage(APP_INV_LINE_VOLTAGE_BC_CHANNEL) - APP_INV_VBC_CORRECTION_X0_V);
+}
+
 static void App_ReadInvInput(ThreePhOffInv_InputTypeDef *input)
 {
   float phaseCurrentA =
@@ -693,10 +709,8 @@ static void App_ReadInvInput(ThreePhOffInv_InputTypeDef *input)
 
   input->BusVoltage =
     Sample_GetTheoreticalVoltage(APP_INV_BUS_VOLTAGE_CHANNEL);
-  input->LineVoltageAB =
-    Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_AB_CHANNEL);
-  input->LineVoltageBC =
-    Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_BC_CHANNEL);
+  input->LineVoltageAB = App_CorrectOutputVoltageVab();
+  input->LineVoltageBC = App_CorrectOutputVoltageVbc();
   input->PhaseCurrentA = phaseCurrentA;
   input->PhaseCurrentC = -(phaseCurrentA + phaseCurrentB);
 }
