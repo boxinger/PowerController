@@ -41,13 +41,13 @@
 /* PFC power-stage and controller parameters migrated from pfcapp.c. */
 #define APP_PFC_LINE_FREQUENCY_HZ                 (50.0f)
 #define APP_PFC_TARGET_BUS_VOLTAGE_V              (65.0f)
-#define APP_PFC_MAX_GRID_CURRENT_A                (7.0f)
+#define APP_PFC_MAX_GRID_CURRENT_A                (6.0f)
 #define APP_PFC_BUS_OVERVOLTAGE_V                 (80.0f)
-#define APP_PFC_GRID_OVERCURRENT_A                (7.1f)
+#define APP_PFC_GRID_OVERCURRENT_A                (6.1f)
 #define APP_PFC_GRID_CURRENT_POLARITY             (-1.0f)
 #define APP_PFC_MIN_HIGH_FREQUENCY_DUTY           (0.05f)
 #define APP_PFC_MAX_HIGH_FREQUENCY_DUTY           (0.95f)
-#define APP_PFC_ZERO_CROSSING_DEADBAND            (0.05f)
+#define APP_PFC_ZERO_CROSSING_DEADBAND            (0.02f)
 #define APP_PFC_SOFT_START_HEADROOM_V              (0.5f)
 #define APP_PFC_SOFT_START_UPDATE_FREQUENCY_U32    (50U)
 #define APP_PFC_SOFT_START_UPDATE_DIVIDER           \
@@ -64,7 +64,7 @@
 #define APP_PFC_PLL_ZERO_HZ                       (2.12f)
 #define APP_PFC_BUS_VOLTAGE_GAIN       (0.0441f)
 #define APP_PFC_BUS_VOLTAGE_ZERO_HZ    (0.9f)
-#define APP_PFC_GRID_CURRENT_GAIN      (0.0310f)
+#define APP_PFC_GRID_CURRENT_GAIN      (0.021f)
 #define APP_PFC_GRID_CURRENT_ZERO_HZ   (150.0f)
 
 /* Three-phase inverter sampling and PWM routing. */
