@@ -41,9 +41,9 @@
 /* PFC power-stage and controller parameters migrated from pfcapp.c. */
 #define APP_PFC_LINE_FREQUENCY_HZ                 (50.0f)
 #define APP_PFC_TARGET_BUS_VOLTAGE_V              (65.0f)
-#define APP_PFC_MAX_GRID_CURRENT_A                (6.0f)
+#define APP_PFC_MAX_GRID_CURRENT_A                (7.0f)
 #define APP_PFC_BUS_OVERVOLTAGE_V                 (80.0f)
-#define APP_PFC_GRID_OVERCURRENT_A                (6.1f)
+#define APP_PFC_GRID_OVERCURRENT_A                (7.1f)
 #define APP_PFC_GRID_CURRENT_POLARITY             (-1.0f)
 #define APP_PFC_MIN_HIGH_FREQUENCY_DUTY           (0.05f)
 #define APP_PFC_MAX_HIGH_FREQUENCY_DUTY           (0.95f)
@@ -62,10 +62,10 @@
   (APP_CONTROL_FREQUENCY_HZ_U32 / 20U)
 #define APP_PFC_PLL_GAIN                          (4.24f)
 #define APP_PFC_PLL_ZERO_HZ                       (2.12f)
-#define APP_PFC_BUS_VOLTAGE_GAIN                  (0.085f)
-#define APP_PFC_BUS_VOLTAGE_ZERO_HZ               (0.9f)
-#define APP_PFC_GRID_CURRENT_GAIN                 (0.02f)
-#define APP_PFC_GRID_CURRENT_ZERO_HZ              (200.0f)
+#define APP_PFC_BUS_VOLTAGE_GAIN       (0.0441f)
+#define APP_PFC_BUS_VOLTAGE_ZERO_HZ    (0.9f)
+#define APP_PFC_GRID_CURRENT_GAIN      (0.0310f)
+#define APP_PFC_GRID_CURRENT_ZERO_HZ   (150.0f)
 
 /* Three-phase inverter sampling and PWM routing. */
 #define APP_INV_BUS_VOLTAGE_CHANNEL               (Sample_CH12)
@@ -78,6 +78,7 @@
 #define APP_INV_PHASE_C_PWM_TIMER                 (PWM_TIMERC)
 
 /* Three-phase inverter parameters migrated from threePhaseInv.c. */
+#define APP_INV_PFC_INTERLOCK_ENABLED             (0U)
 #define APP_INV_DEFAULT_FREQUENCY_HZ              (60.0f)
 #define APP_INV_ALTERNATE_FREQUENCY_HZ            (30.0f)
 #define APP_INV_INITIAL_PHASE_RAD                 (0.0f)
@@ -96,11 +97,11 @@
 #define APP_INV_BUS_UNDERVOLTAGE_V                (5.0f)
 #define APP_INV_BUS_OVERVOLTAGE_V                 (80.0f)
 #define APP_INV_LINE_OVERVOLTAGE_V                (60.0f)
-#define APP_INV_PHASE_OVERCURRENT_A               (3.0f)
-#define APP_INV_VOLTAGE_PI_GAIN                   (0.001f)
-#define APP_INV_VOLTAGE_PI_ZERO_HZ                (20.0f)
-#define APP_INV_CURRENT_PI_GAIN                   (0.05f)
-#define APP_INV_CURRENT_PI_ZERO_HZ                (400.0f)
+#define APP_INV_PHASE_OVERCURRENT_A               (3.5f)
+#define APP_INV_VOLTAGE_PI_GAIN                   (0.278826f)
+#define APP_INV_VOLTAGE_PI_ZERO_HZ                (11.62f)
+#define APP_INV_CURRENT_PI_GAIN                   (0.160052f)
+#define APP_INV_CURRENT_PI_ZERO_HZ                (5.0f)
 
 /* Avoid inheriting the weak callback attribute from scheduler.h here. */
 void Scheduler_Init(void);
@@ -1187,7 +1188,8 @@ static void App_HandleInvRequests(void)
 
   if ((s_invControlReady == 0U) ||
       (s_invAppFault != APP_INV_FAULT_NONE) ||
-      (s_pfcSoftStartState != APP_PFC_SOFT_START_COMPLETE) ||
+      ((APP_INV_PFC_INTERLOCK_ENABLED != 0U) &&
+       (s_pfcSoftStartState != APP_PFC_SOFT_START_COMPLETE)) ||
       (VOLOOP_3phOffInv_GetFaultCode(&s_inverter) !=
        THREEPHOFFINV_FAULT_NONE))
   {
@@ -1390,7 +1392,8 @@ static void App_RunInvControl(const ThreePhOffInv_InputTypeDef *input)
     return;
   }
 
-  if ((state == THREEPHOFFINV_RUNNING) &&
+  if ((APP_INV_PFC_INTERLOCK_ENABLED != 0U) &&
+      (state == THREEPHOFFINV_RUNNING) &&
       (s_pfcSoftStartState != APP_PFC_SOFT_START_COMPLETE) &&
       (s_shutdownState != APP_SHUTDOWN_PREPARE))
   {
