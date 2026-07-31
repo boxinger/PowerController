@@ -23,7 +23,7 @@
 #define APP_CONTROL_FREQUENCY_HZ                  (5000.0f)
 #define APP_DISPLAY_PERIOD_MS                     (200U)
 #define APP_DISPLAY_LINE_SIZE                     (40U)
-#define APP_SERIAL_REPORT_SIZE                    (768U)
+#define APP_SERIAL_REPORT_SIZE                    (1024U)
 #define APP_VALUE_TENTHS_SCALE                    (10.0f)
 #define APP_FREQUENCY_MILLIHZ_SCALE               (1000.0f)
 #define APP_DUTY_PPM_SCALE                        (1000000.0f)
@@ -71,6 +71,8 @@
 #define APP_INV_BUS_VOLTAGE_CHANNEL               (Sample_CH12)
 #define APP_INV_LINE_VOLTAGE_AB_CHANNEL           (Sample_CH2)
 #define APP_INV_LINE_VOLTAGE_BC_CHANNEL           (Sample_CH8)
+#define APP_INV_PHASE_A_CURRENT_CHANNEL            (Sample_CH3)
+#define APP_INV_PHASE_B_CURRENT_CHANNEL            (Sample_CH9)
 #define APP_INV_PHASE_A_PWM_TIMER                 (PWM_TIMERA)
 #define APP_INV_PHASE_B_PWM_TIMER                 (PWM_TIMERB)
 #define APP_INV_PHASE_C_PWM_TIMER                 (PWM_TIMERC)
@@ -231,6 +233,8 @@ typedef struct
   uint16_t rawBusVoltage;
   uint16_t rawLineVoltageAB;
   uint16_t rawLineVoltageBC;
+  uint16_t rawPhaseCurrentA;
+  uint16_t rawPhaseCurrentB;
   uint8_t pwmEnabled;
 } App_InvSnapshot;
 
@@ -680,17 +684,20 @@ static void App_ReadPfcInput(PFC_InputTypeDef *input)
 
 static void App_ReadInvInput(ThreePhOffInv_InputTypeDef *input)
 {
-  float lineVoltageAB =
-    Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_AB_CHANNEL);
-  float lineVoltageBC =
-    Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_BC_CHANNEL);
+  float phaseCurrentA =
+    Sample_GetTheoreticalCurrent10mOhm(
+      APP_INV_PHASE_A_CURRENT_CHANNEL);
+  float phaseCurrentB =
+    Sample_GetTheoreticalCurrent(APP_INV_PHASE_B_CURRENT_CHANNEL);
 
   input->BusVoltage =
     Sample_GetTheoreticalVoltage(APP_INV_BUS_VOLTAGE_CHANNEL);
-  input->LineVoltageAB = lineVoltageAB;
-  input->LineVoltageAC = lineVoltageAB + lineVoltageBC;
-  input->PhaseCurrentA = 0.0f;
-  input->PhaseCurrentB = 0.0f;
+  input->LineVoltageAB =
+    Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_AB_CHANNEL);
+  input->LineVoltageBC =
+    Sample_GetTheoreticalVoltage(APP_INV_LINE_VOLTAGE_BC_CHANNEL);
+  input->PhaseCurrentA = phaseCurrentA;
+  input->PhaseCurrentC = -(phaseCurrentA + phaseCurrentB);
 }
 
 static void App_UpdatePfcSnapshot(const PFC_InputTypeDef *input,
@@ -772,6 +779,10 @@ static void App_UpdateInvSnapshot(const ThreePhOffInv_InputTypeDef *input,
     Sample_GetRaw(APP_INV_LINE_VOLTAGE_AB_CHANNEL);
   s_invSnapshot.rawLineVoltageBC =
     Sample_GetRaw(APP_INV_LINE_VOLTAGE_BC_CHANNEL);
+  s_invSnapshot.rawPhaseCurrentA =
+    Sample_GetRaw(APP_INV_PHASE_A_CURRENT_CHANNEL);
+  s_invSnapshot.rawPhaseCurrentB =
+    Sample_GetRaw(APP_INV_PHASE_B_CURRENT_CHANNEL);
   s_invSnapshot.pwmEnabled = s_invPwmEnabled;
 }
 
@@ -1718,7 +1729,9 @@ static void App_ServiceSerialReport(void)
       "iref_peak_mA=%ld p_pwm=%u p_left_ppm=%ld p_right_ppm=%ld "
       "i_app=%u i_state=%u i_fault=%u i_ss=%u i_ssref_dV=%ld "
       "i_nco=%u freq_mHz=%ld "
-      "phase_q31=%ld raw_vab=%u raw_vbc=%u vab_dV=%ld vbc_dV=%ld "
+      "phase_q31=%ld raw_vbus=%u raw_vab=%u raw_vbc=%u "
+      "raw_ia=%u raw_ib=%u vbus_dV=%ld vab_dV=%ld vbc_dV=%ld "
+      "ia_dA=%ld ib_dA=%ld ic_dA=%ld "
       "i_pwm=%u duty_a_ppm=%ld duty_b_ppm=%ld duty_c_ppm=%ld\r\n",
       (unsigned int)report.code,
       (unsigned int)report.event,
@@ -1763,14 +1776,29 @@ static void App_ServiceSerialReport(void)
       (long)App_ScaleFloat(
         report.inverter.frequency, APP_FREQUENCY_MILLIHZ_SCALE),
       (long)report.inverter.phaseQ31,
+      (unsigned int)report.inverter.rawBusVoltage,
       (unsigned int)report.inverter.rawLineVoltageAB,
       (unsigned int)report.inverter.rawLineVoltageBC,
+      (unsigned int)report.inverter.rawPhaseCurrentA,
+      (unsigned int)report.inverter.rawPhaseCurrentB,
+      (long)App_ScaleFloat(
+        report.inverter.input.BusVoltage,
+        APP_VALUE_TENTHS_SCALE),
       (long)App_ScaleFloat(
         report.inverter.input.LineVoltageAB,
         APP_VALUE_TENTHS_SCALE),
       (long)App_ScaleFloat(
-        report.inverter.input.LineVoltageAC -
-        report.inverter.input.LineVoltageAB,
+        report.inverter.input.LineVoltageBC,
+        APP_VALUE_TENTHS_SCALE),
+      (long)App_ScaleFloat(
+        report.inverter.input.PhaseCurrentA,
+        APP_VALUE_TENTHS_SCALE),
+      (long)App_ScaleFloat(
+        -(report.inverter.input.PhaseCurrentA +
+          report.inverter.input.PhaseCurrentC),
+        APP_VALUE_TENTHS_SCALE),
+      (long)App_ScaleFloat(
+        report.inverter.input.PhaseCurrentC,
         APP_VALUE_TENTHS_SCALE),
       (unsigned int)report.inverter.pwmEnabled,
       (long)App_ScaleFloat(
