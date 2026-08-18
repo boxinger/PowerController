@@ -41,9 +41,9 @@
 /* PFC power-stage and controller parameters migrated from pfcapp.c. */
 #define APP_PFC_LINE_FREQUENCY_HZ                 (50.0f)
 #define APP_PFC_TARGET_BUS_VOLTAGE_V              (65.0f)
-#define APP_PFC_MAX_GRID_CURRENT_A                (6.0f)
+#define APP_PFC_MAX_GRID_CURRENT_A                (9.0f)
 #define APP_PFC_BUS_OVERVOLTAGE_V                 (80.0f)
-#define APP_PFC_GRID_OVERCURRENT_A                (6.1f)
+#define APP_PFC_GRID_OVERCURRENT_A                (9.1f)
 #define APP_PFC_GRID_CURRENT_POLARITY             (-1.0f)
 #define APP_PFC_MIN_HIGH_FREQUENCY_DUTY           (0.05f)
 #define APP_PFC_MAX_HIGH_FREQUENCY_DUTY           (0.95f)
@@ -78,9 +78,9 @@
 #define APP_INV_PHASE_C_PWM_TIMER                 (PWM_TIMERC)
 
 /* Output-voltage correction: corrected voltage = K * reported voltage + B. */
-#define APP_INV_VAB_CORRECTION_K                    (62.70f)
+#define APP_INV_VAB_CORRECTION_K                    (62.70f*1.00625f)
 #define APP_INV_VAB_CORRECTION_X0_V                  (1.6633f)
-#define APP_INV_VBC_CORRECTION_K                    (62.89f)
+#define APP_INV_VBC_CORRECTION_K                    (62.89f*1.00625f)
 #define APP_INV_VBC_CORRECTION_X0_V                  (1.669f)
 
 /* Three-phase inverter parameters migrated from threePhaseInv.c. */
@@ -88,7 +88,7 @@
 #define APP_INV_DEFAULT_FREQUENCY_HZ              (60.0f)
 #define APP_INV_ALTERNATE_FREQUENCY_HZ            (30.0f)
 #define APP_INV_INITIAL_PHASE_RAD                 (0.0f)
-#define APP_INV_TARGET_LINE_VOLTAGE_RMS_V         (5.0f)
+#define APP_INV_TARGET_LINE_VOLTAGE_RMS_V         (32.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_RMS_MIN_V     (5.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_RMS_MAX_V     (35.0f)
 #define APP_INV_TARGET_LINE_VOLTAGE_RMS_STEP_V    (0.5f)
@@ -97,14 +97,14 @@
 #define APP_INV_SOFT_START_UPDATE_DIVIDER          \
   (APP_CONTROL_FREQUENCY_HZ_U32 /                  \
    APP_INV_SOFT_START_UPDATE_FREQUENCY_U32)
-#define APP_INV_SOFT_START_SLEW_RATE_RMS_V_PER_S  (10.0f)
+#define APP_INV_SOFT_START_SLEW_RATE_RMS_V_PER_S  (3.0f)
 #define APP_INV_SOFT_START_STEP_RMS_V              \
   (APP_INV_SOFT_START_SLEW_RATE_RMS_V_PER_S /      \
    (float)APP_INV_SOFT_START_UPDATE_FREQUENCY_U32)
 #define APP_INV_BUS_UNDERVOLTAGE_V                (5.0f)
 #define APP_INV_BUS_OVERVOLTAGE_V                 (80.0f)
-#define APP_INV_LINE_OVERVOLTAGE_V                (60.0f)
-#define APP_INV_PHASE_OVERCURRENT_A               (3.5f)
+#define APP_INV_LINE_OVERVOLTAGE_V                (100.0f)
+#define APP_INV_PHASE_OVERCURRENT_A               (4.0f)
 #define APP_INV_VOLTAGE_PI_GAIN                   (0.278826f)
 #define APP_INV_VOLTAGE_PI_ZERO_HZ                (11.62f)
 #define APP_INV_CURRENT_PI_GAIN                   (0.160052f)
@@ -383,33 +383,49 @@ static uint8_t App_IsInvRuntimeFault(App_InvFaultCode fault)
 
 static void App_DisablePfcPwm(void)
 {
-  if (s_pfcLeftPwmEnabled != 0U)
-  {
-    PWM_Stop(APP_PFC_LEFT_PWM_TIMER);
-    s_pfcLeftPwmEnabled = 0U;
-  }
-  if (s_pfcRightPwmEnabled != 0U)
-  {
-    PWM_Stop(APP_PFC_RIGHT_PWM_TIMER);
-    s_pfcRightPwmEnabled = 0U;
-  }
+  PWM_Stop(APP_PFC_LEFT_PWM_TIMER);
+  PWM_Stop(APP_PFC_RIGHT_PWM_TIMER);
+  s_pfcLeftPwmEnabled = 0U;
+  s_pfcRightPwmEnabled = 0U;
 }
 
 static void App_DisableInverterPwm(void)
 {
-  if (s_invPwmEnabled != 0U)
-  {
-    PWM_Stop(APP_INV_PHASE_A_PWM_TIMER);
-    PWM_Stop(APP_INV_PHASE_B_PWM_TIMER);
-    PWM_Stop(APP_INV_PHASE_C_PWM_TIMER);
-    s_invPwmEnabled = 0U;
-  }
+  PWM_Stop(APP_INV_PHASE_A_PWM_TIMER);
+  PWM_Stop(APP_INV_PHASE_B_PWM_TIMER);
+  PWM_Stop(APP_INV_PHASE_C_PWM_TIMER);
+  s_invPwmEnabled = 0U;
 }
 
 static void App_DisableAllPwm(void)
 {
   App_DisablePfcPwm();
   App_DisableInverterPwm();
+}
+
+static uint8_t App_HasActivePowerFault(void)
+{
+  if ((s_systemFault != APP_SYSTEM_FAULT_NONE) ||
+      (s_pfcAppFault != APP_PFC_FAULT_NONE) ||
+      (s_invAppFault != APP_INV_FAULT_NONE))
+  {
+    return 1U;
+  }
+
+  if ((s_pfcControlReady != 0U) &&
+      (VOLOOP_PFC_GetFaultCode(&s_pfc) != PFC_FAULT_NONE))
+  {
+    return 1U;
+  }
+
+  if ((s_invControlReady != 0U) &&
+      (VOLOOP_3phOffInv_GetFaultCode(&s_inverter) !=
+       THREEPHOFFINV_FAULT_NONE))
+  {
+    return 1U;
+  }
+
+  return 0U;
 }
 
 static void App_ClearPfcOutputSnapshot(void)
@@ -508,7 +524,7 @@ static void App_LatchSystemFault(App_SystemFaultCode fault)
 static void App_LatchPfcFault(App_PfcFaultCode fault, App_EventCode event,
                               VOLOOP_StatusTypeDef status)
 {
-  App_DisablePfcPwm();
+  App_DisableAllPwm();
   App_ResetPfcSoftStart();
   if (s_pfcAppFault == APP_PFC_FAULT_NONE)
   {
@@ -522,7 +538,7 @@ static void App_LatchPfcFault(App_PfcFaultCode fault, App_EventCode event,
 static void App_LatchInvFault(App_InvFaultCode fault, App_EventCode event,
                               VOLOOP_StatusTypeDef status)
 {
-  App_DisableInverterPwm();
+  App_DisableAllPwm();
   App_ResetInvSoftStart();
   if (s_invAppFault == APP_INV_FAULT_NONE)
   {
@@ -948,7 +964,11 @@ static void App_HandleStopClearRequest(void)
 
   if (s_shutdownState == APP_SHUTDOWN_IDLE)
   {
+    ThreePhOffInv_StateTypeDef invState;
+    VOLOOP_StatusTypeDef invStatus;
+
     s_shutdownState = APP_SHUTDOWN_PREPARE;
+    App_DisableAllPwm();
     if (s_pfcControlReady != 0U)
     {
       App_StopPfcSoftStart(NULL, VOLOOP_OK, APP_EVENT_STOP);
@@ -958,6 +978,24 @@ static void App_HandleStopClearRequest(void)
       App_DisablePfcPwm();
       App_ResetPfcSoftStart();
     }
+
+    if (s_invControlReady != 0U)
+    {
+      invState = VOLOOP_3phOffInv_GetState(&s_inverter);
+      if (invState == THREEPHOFFINV_RUNNING)
+      {
+        invStatus = VOLOOP_3phOffInv_Stop(&s_inverter);
+        if (invStatus != VOLOOP_OK)
+        {
+          App_LatchInvFault(APP_INV_FAULT_STOP, APP_EVENT_STOP, invStatus);
+          s_displayRefreshRequested = 1U;
+          return;
+        }
+        App_ClearInvOutputSnapshot();
+        App_UpdateInvSnapshot(NULL, NULL, VOLOOP_OK, APP_EVENT_STOP);
+      }
+    }
+    App_ResetInvSoftStart();
     s_displayRefreshRequested = 1U;
     return;
   }
@@ -1942,6 +1980,7 @@ void Scheduler_Button2Callback(void)
 void Scheduler_Button3Callback(void)
 {
   s_stopClearRequested = 1U;
+  App_DisableAllPwm();
 }
 
 void Scheduler_Button4Callback(void)
@@ -1977,13 +2016,44 @@ void App_HRTIM_RepetitionEventCallback(void)
   (void)App_UpdateLinePresence(pfcInput.GridVoltage);
 
   App_HandleStopClearRequest();
+  if (s_shutdownState == APP_SHUTDOWN_PREPARE)
+  {
+    App_DisableAllPwm();
+    LED_SetLED1State(1U);
+    return;
+  }
+
+  if (App_HasActivePowerFault() != 0U)
+  {
+    App_DisableAllPwm();
+    LED_SetLED1State(1U);
+    return;
+  }
+
   App_HandlePfcStartRequest(&pfcInput);
   App_UpdatePfcSoftStart(&pfcInput);
   App_HandleInvRequests();
   App_UpdateInvSoftStart();
+  if (App_HasActivePowerFault() != 0U)
+  {
+    App_DisableAllPwm();
+    LED_SetLED1State(1U);
+    return;
+  }
 
   App_RunPfcControl(&pfcInput);
+  if (App_HasActivePowerFault() != 0U)
+  {
+    App_DisableAllPwm();
+    LED_SetLED1State(1U);
+    return;
+  }
+
   App_RunInvControl(&invInput);
+  if (App_HasActivePowerFault() != 0U)
+  {
+    App_DisableAllPwm();
+  }
   LED_SetLED1State(1U);
 }
 
